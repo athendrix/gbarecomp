@@ -289,7 +289,7 @@ void runtime_dispatch_tail(void);                // runtime_dispatch(g_runtime_t
 void runtime_dispatch_with_exchange_tail(void);  // runtime_dispatch_with_exchange(g_runtime_tail_arg)
 void runtime_swi_tail(void);                     // runtime_swi(g_runtime_tail_arg)
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) || defined(GBARECOMP_VALHALLA)  // wasm: loops are tail-dispatch chains, so they need -mtail-call
 #  if !defined(__wasm_tail_call__)
 #    error "gbarecomp: generated code needs guaranteed tail calls; compile and link with -mtail-call"
 #  endif

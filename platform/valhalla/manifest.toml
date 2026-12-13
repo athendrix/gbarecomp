@@ -1,0 +1,21 @@
+# Valhalla single-module ROM wrapping one statically recompiled GBA program.
+# (id/name are placeholders: pack.sh substitutes the ROM's name when given.)
+[rom]
+id = "org.example.gbarecomp.pattern"
+name = "GBA pattern (gbarecomp)"
+version = "0.1.0"
+abi = "0.1"
+
+[requirements]
+memory_max_mb = 32
+graphics = "fb2d"
+inputs = ["gamepad"]
+tick_hz = 60
+
+[display]
+logical_size = [240, 160]
+scaling = "integer"
+
+[features]
+rollback = true
+max_players = 1
