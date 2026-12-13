@@ -24,12 +24,17 @@ Pieces:
   becomes a logged trap.
 - `pack.sh`, `manifest.toml`: `valhalla pack` wrapper.
 
-BIOS: none. The bus runs with `enable_native_bios()` (no image) and `BiosHleMode::On`: the native SWI
-catalog plus the native Halt/IntrWait/VBlankIntrWait firmware services, boot intro skipped.
-SWIs outside that set are not available without a BIOS image.
+BIOS: none. The bus runs with `enable_native_bios()` (no image) and `BiosHleMode::Native`: the native SWI
+catalog (including SoftReset and RegisterRamReset) plus the native Halt/IntrWait/VBlankIntrWait firmware
+services, boot intro skipped. SWIs outside that set abort loudly: they need a BIOS image.
+
+Save chip: the chip type comes from the SDK signature in the cartridge (SRAM, Flash 512K/1M, EEPROM). Its
+contents live in Valhalla save slot 0, flushed once the game has stopped writing for 8 frames, and are seeded
+from `game/initial.sav` (the converter puts a same-stem `cart.sav` there) while the player has no slot-0 save.
+A 16-byte RTC footer after the chip image is ignored.
 
 Not built/stubbed: SDL window, TCP debug server, threads, overlay compiler, mods, netplay and
-link sessions, save files (no save chip configured yet), diagnostic replay, `runtime.cpp`.
+link sessions, diagnostic replay, `runtime.cpp`.
 
 ## Step 1: converter rune (`converter/`, `gbacc/`)
 
@@ -46,17 +51,32 @@ Produced rune: `main.wasm` (the shared precompiled runtime, built once with `bui
 `game/code.wasm` (generated code), `game/program.bin`, `game/game.gba`, `manifest.toml` (`[features] jit`,
 `[jit] required`, quotas scaled from the function count).
 
-Link design (SPEC 21): `code.wasm` imports only `env.memory`, `env.table` and `env.jit_<name>` (the runtime
-`runtime_*`/`bus_*` C ABI, wrappers in `jit_exports.cpp`, single source `gba_abi.def`); data symbols
-(`g_cpu`, ...) are baked as fixed addresses and checked at startup against the runtime's exported globals
-(section 10 of `program.bin`). The runtime maps the module with `vh_asset_map_n` and calls `vh_code_load`
-once per window of 256 exports (the same bytes, so intra-instance calls are direct; cross-window calls go
-through the table), then builds the dispatch table with `fn = table slot`. The link bookkeeping lives in
-scratch memory; after a snapshot restore (generation change) the module is relinked from the code cache.
+Link design (SPEC 21): the functions (program.bin name order) are cut into windows of 256. Each window is its own
+module `game/code_NNN.wasm` that exports exactly its functions and imports only `env.memory`, `env.table` and
+`env.jit_<name>` (the runtime `runtime_*`/`bus_*` C ABI, wrappers in `jit_exports.cpp`, single source `gba_abi.def`).
+A call into another window is a stub in the caller's module doing `return_call_indirect` through the table slot the
+loader keeps at `g_vh_book.slot[function index]`; static prelude helpers are copied into every window. Data symbols
+(`g_cpu`, ...) are baked as fixed addresses and checked at startup against the runtime's exported globals (section 10
+of `program.bin`), so a converter and a runtime from different builds refuse to start.
 
-`gbacc` limits: C99 subset only (no floats, strings, local arrays/structs, address-of-local, enum,
-initialised globals, goto into nested blocks); no inlining, almost no optimisation. Trampoline tail style
-(`--tail trampoline`) is emitted by the emitter but has no runtime driver yet and gbacc needs musttail.
+The runtime maps one window at a time into a single buffer (`vh_asset_map_n`) and calls `vh_code_load` per window. When
+the host's per-call compile budget (50 ms; 1 s in init) is spent (`BUSY`) linking continues on later ticks and
+`valhalla_update` skips the tick until every window is in; the dispatch tables and the native RAM image are bound only
+then. After a snapshot restore (generation change) the windows are relinked from the host's cache by hash. All link
+bookkeeping lives in scratch memory.
+
+`gbacc` limits: C99 subset only (no floats, strings, local arrays/structs, address-of-local, enum, initialised globals,
+goto into nested blocks); almost no optimisation. `gbacc --inline` (off by default) inlines small static callees into
+their call sites; on a retail-size game it made the code 30 % larger and was not faster (see below). Trampoline tail
+style (`--tail trampoline`) is emitted by the emitter but has no runtime driver yet and gbacc needs musttail.
+
+Retail-size notes (measured on a 16 MiB Thumb cartridge, 56 k functions found, 64 k link slots):
+generated wasm is about 2 KB per function (about 120 bytes per Thumb instruction), 116 MB in 251 windows; converting takes
+about 2 min and 1.5 GB in the converter; the first load compiles ~28 s of Cranelift (cache hits afterwards); a restore relinks
+all 251 windows (about 21 ms). Valhalla ceilings in play: 65536 slots, 256 MB of wasm, 256 exports per `vh_code_load`,
+50 ms compile budget per call. Build switches: `VH_TRACE=1` (ring of recent function entries on a fatal dispatch miss,
+self-heal per-PC diagnostics), `VH_FORCE_INTERP=1` (interpreter-only reference), `VH_WINDOW=N` (smaller windows to exercise
+cross-window calls). The host logs static vs interpreted instruction counts every 600 frames.
 
 Build/verify: `tests/valhalla/convert.sh WORKDIR [POC.hall]` (needs `TOMLPP`), gbacc self-test:
 `tests/valhalla/gbacc/run.sh`.

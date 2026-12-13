@@ -60,6 +60,7 @@ void reset_cpu() {
 // Cartridge battery save: the chip type comes from the SDK signature in the cartridge (as the desktop
 // runtime does); contents persist in Valhalla save slot 0 (written once the game stops writing for a
 // few frames), seeded from game/initial.sav when the player has no save yet.
+uint32_t g_cov_tick = 0;   // frames run (diagnostic log cadence only; the log is not state)
 struct SaveHost { bool enabled = false; uint64_t seen = 0; uint32_t quiet = 0; } g_save;
 std::vector<uint8_t> save_image(gba::GbaSave& sv) {
     return sv.flash_enabled() ? sv.flash_bytes() : sv.sram_enabled() ? sv.sram_bytes() : sv.eeprom_bytes();
@@ -258,6 +259,14 @@ VH_EXPORT(valhalla_update) void valhalla_update(void) {
     if (!step_frame()) { vh_log("frame did not complete"); abort(); }
     push_audio();
     save_flush_if_settled();
+    // Coverage honesty: generated (static) vs interpreted guest instructions, once per ~10 s of game time.
+    if (++g_cov_tick % 600 == 0) {
+        char line[200];
+        snprintf(line, sizeof line, "gbarecomp/valhalla: coverage after %u frames: static %llu instructions, interpreted %llu, %u distinct dispatch misses",
+                 g_cov_tick, static_cast<unsigned long long>(g_runtime_compiled_guest_instructions),
+                 static_cast<unsigned long long>(gbarecomp::self_heal_interpreted_insns()), gbarecomp::self_heal_distinct_misses());
+        vh_log(line);
+    }
 }
 
 VH_EXPORT(valhalla_render) void valhalla_render(void) {

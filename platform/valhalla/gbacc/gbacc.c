@@ -84,7 +84,7 @@ typedef struct Ident { struct Ident* next; char* name; unsigned hash; int len;
     Sym* sym; struct { Type* t; } tag; Type* tagty; uint64_t addr; int has_addr; int label; int label_epoch; int gid1; } Ident;
 enum { S_LOCAL, S_GLOBAL, S_FUNC, S_TYPEDEF, S_CONST };
 struct Sym { int kind; Ident* id; Type* ty; Sym* shadow; int local; int fid; int is_static, defined, used;
-    int64_t cval; struct Node* inline_body; int is_inline; };
+    int64_t cval; struct Node* inline_body; int is_inline; int defidx1; };
 #define HSZ 16384
 static Ident* idtab[HSZ];
 static Ident* intern(const char* s, int len) {
@@ -736,14 +736,80 @@ static void gen_cond(Node* e) { /* leaves i32 truth value */
     if (is64(e->ty)) { i64c(0); op(0x52); }
 }
 static void call_ref(Sym* s) { op(0x10); /* placeholder */ }
+int gbacc_inline = 0;   /* experimental: inline small static callees (see try_inline); off by default */
+static int g_no_inline;
 static void emit_call_index(Sym* s) { int id = func_id(s); bwrite(P, &(size_t){B->n}, sizeof(size_t)); uleb5(B, (uint32_t)id); s->used = 1; }
 
 /* lvalue access: returns kind describing how to store/load */
 typedef struct { int local; int base; int64_t off; Node* lv; } LV; /* local>=0: wasm local; else memory with base local (or -1: base on... ) */
+/* Inlining of small static functions (the prelude's helpers): the callee's already generated wasm body is
+ * copied into the caller. Arguments (on the stack) are stored into fresh locals, the callee's other locals are
+ * remapped, `return` becomes a branch to a wrapping block, and the callee's own call sites are re-registered
+ * for patching. Callees with loops, indirect or tail calls, globals or floats are never inlined. */
+static uint64_t rd_leb(const uint8_t** pp) { uint64_t v = 0; int sh = 0; for (;;) { uint8_t b = *(*pp)++; v |= (uint64_t)(b & 0x7f) << sh; sh += 7; if (!(b & 0x80)) break; } return v; }
+static void cp_leb(const uint8_t** pp, Buf* out) { for (;;) { uint8_t b = *(*pp)++; bput(out, b); if (!(b & 0x80)) break; } }
+#define INLINE_MAX_BYTES 200
+static int try_inline(Node* e) {
+    Sym* cs = e->a->sym;
+    if (!cs->is_static || !cs->defined || !cs->defidx1 || cs->ty->variadic) return 0;
+    FuncDef* fd = &g_defs[cs->defidx1 - 1];
+    if (fd->body.n > INLINE_MAX_BYTES) return 0;
+    const uint8_t* p = fd->body.p; const uint8_t* end = p + fd->body.n;
+    int np = cs->ty->nparams; int ptype[64]; if (np > 64) return 0;
+    { int i = 0; for (Param* q = cs->ty->params; q; q = q->next, i++) ptype[i] = wt(q->ty); }
+    int ltype[256]; int nextra = 0;
+    uint64_t runs = rd_leb(&p);
+    for (uint64_t r = 0; r < runs; r++) { uint64_t c = rd_leb(&p); int t = *p++; for (uint64_t k = 0; k < c; k++) { if (nextra >= 256) return 0; ltype[nextra++] = t; } }
+    const uint8_t* code = p;
+    /* validate: only the supported ops, no loops / tail / indirect calls / globals */
+    int depth = 0; const uint8_t* q = code;
+    while (q < end) {
+        uint8_t o = *q++;
+        if (o == 0x02 || o == 0x04) { q++; depth++; }
+        else if (o == 0x03 || o == 0x11 || o == 0x12 || o == 0x13 || o == 0x23 || o == 0x24 || o == 0x3f || o == 0x40 || o == 0x43 || o == 0x44 || o == 0xfc) return 0;
+        else if (o == 0x0b) { if (depth == 0) { if (q != end) return 0; break; } depth--; }
+        else if (o == 0x0c || o == 0x0d || o == 0x20 || o == 0x21 || o == 0x22) rd_leb(&q);
+        else if (o == 0x0e) { uint64_t n = rd_leb(&q); for (uint64_t k = 0; k <= n; k++) rd_leb(&q); }
+        else if (o == 0x10) q += 5;
+        else if (o >= 0x28 && o <= 0x3e) { rd_leb(&q); rd_leb(&q); }
+        else if (o == 0x41 || o == 0x42) rd_leb(&q);
+        else if (o == 0x05 || o == 0x0f || o == 0x00 || o == 0x01 || o == 0x1a || o == 0x1b || (o >= 0x45 && o <= 0xc4)) {}
+        else return 0;
+    }
+    if (depth != 0) return 0;
+    /* allocate caller locals: params, then the callee's extra locals */
+    int base[64 + 256]; int total = np + nextra;
+    for (int i = 0; i < np; i++) base[i] = alloc_local(ptype[i]);
+    for (int j = 0; j < nextra; j++) base[np + j] = alloc_local(ltype[j]);
+    for (int i = np - 1; i >= 0; i--) lset(base[i]);
+    for (int j = 0; j < nextra; j++) { op(ltype[j] == 0x7e ? 0x42 : 0x41); sleb(B, 0); lset(base[np + j]); } /* callee locals start zeroed */
+    int rt = cs->ty->ret->kind == T_VOID ? 0x40 : wt(cs->ty->ret);
+    op(0x02); bput(B, rt);
+    depth = 0; q = code;
+    while (q < end) {
+        uint8_t o = *q++;
+        if (o == 0x0b && depth == 0) { op(0x0b); break; }
+        if (o == 0x20 || o == 0x21 || o == 0x22) { uint64_t li = rd_leb(&q); op(o); uleb(B, base[li]); continue; }
+        if (o == 0x0f) { op(0x0c); uleb(B, depth); continue; }
+        if (o == 0x10) { bwrite(P, &(size_t){B->n + 1}, sizeof(size_t)); op(0x10); bwrite(B, q, 5);
+            { uint32_t id = 0; for (int k = 4; k >= 0; k--) id = (id << 7) | (q[k] & 0x7f); g_funcsyms[id]->used = 1; } q += 5; continue; }
+        bput(B, o);
+        if (o == 0x02 || o == 0x04) { bput(B, *q++); depth++; }
+        else if (o == 0x0b) depth--;
+        else if (o == 0x0c || o == 0x0d) cp_leb(&q, B);
+        else if (o == 0x0e) { uint64_t n = rd_leb(&q); uleb(B, n); for (uint64_t k = 0; k <= n; k++) cp_leb(&q, B); }
+        else if (o >= 0x28 && o <= 0x3e) { cp_leb(&q, B); cp_leb(&q, B); }
+        else if (o == 0x41 || o == 0x42) cp_leb(&q, B);
+    }
+    for (int j = nextra - 1; j >= 0; j--) release_local(base[np + j], ltype[j]);
+    for (int i = np - 1; i >= 0; i--) release_local(base[i], ptype[i]);
+    (void)total; return 1;
+}
 static void gen_call(Node* e, int tail) {
     int n = 0; for (Node* a = e->b; a; a = a->next) { gen_expr(a, 1); n++; }
     Type* ft = e->cty;
     if (e->a->k == N_FUNC) {
+        if (!tail && gbacc_inline && !g_no_inline && try_inline(e)) return;
         op(tail ? 0x12 : 0x10); emit_call_index(e->a->sym);
     } else { gen_expr(e->a, 1); op(tail ? 0x13 : 0x11); uleb(B, functype_index(ft)); uleb(B, 0); }
 }
@@ -928,7 +994,7 @@ static void gen_function(Sym* fs, Node* body, Ident** pnames, int nparams) {
     Buf nb = {0}; bwrite(&nb, loc.p, loc.n); bwrite(&nb, fd->body.p, fd->body.n);
     size_t* pp = (size_t*)fd->patches.p; for (size_t i = 0; i < fd->patches.n / sizeof(size_t); i++) pp[i] += loc.n;
     free(fd->body.p); fd->body = nb; free(loc.p);
-    g_ndefs++;
+    g_ndefs++; fs->defidx1 = g_ndefs;
 }
 
 /* ------------------------------------------------------------------ top level */

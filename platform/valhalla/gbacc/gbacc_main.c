@@ -23,7 +23,8 @@ int main(int argc, char** argv) {
     const char *out = "a.wasm", *syms = 0; gbacc_source src[256]; int n = 0; char* symtext = 0;
     const char *split = 0, *order = 0; unsigned per = 256, slot = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--split") && i + 1 < argc) split = argv[++i];
+        if (!strcmp(argv[i], "--inline")) gbacc_inline = 1;
+        else if (!strcmp(argv[i], "--split") && i + 1 < argc) split = argv[++i];
         else if (!strcmp(argv[i], "--order") && i + 1 < argc) order = argv[++i];
         else if (!strcmp(argv[i], "--per") && i + 1 < argc) per = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--slot") && i + 1 < argc) slot = (unsigned)strtoul(argv[++i], 0, 0);

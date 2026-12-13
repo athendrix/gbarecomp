@@ -36,4 +36,6 @@ typedef struct {
     unsigned functions, imports, exports, body_bytes;
 } gbacc_stats;
 extern gbacc_stats gbacc_last_stats;
+/* Experimental, default 0: inline small static callees (the prelude's helpers) into their call sites. */
+extern int gbacc_inline;
 #endif
