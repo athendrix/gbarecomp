@@ -19,6 +19,9 @@
 #include "self_heal.h"
 #include "../gba/sha1.h"
 #include "valhalla.h"
+#ifdef GBA_VALHALLA_JIT
+#include "program_loader.h"
+#endif
 
 namespace {
 constexpr int W = 240, H = 160, OUT_RATE = 48000, OUT_PER_TICK = OUT_RATE / 60;
@@ -26,7 +29,9 @@ constexpr int W = 240, H = 160, OUT_RATE = 48000, OUT_PER_TICK = OUT_RATE / 60;
 struct Machine {
     gba::GbaBus bus;
     gba::GbaPpu ppu;
-    std::vector<uint8_t> rom;
+    std::vector<uint8_t> rom;       // static build: copy of the cartridge (game state)
+    const uint8_t* rom_data = nullptr;  // JIT build: read-only mapped asset (not state, SPEC 5)
+    size_t rom_size = 0;
     uint32_t last_vblank_starts = 0;
 };
 Machine* g_m;
@@ -120,21 +125,38 @@ extern "C" {
 VH_EXPORT(valhalla_init) void valhalla_init(void) {
     vh_declare_stack_scratch();
     vh_scratch(g_present, sizeof g_present);
-    const int32_t n = vh_asset_size("assets/game.gba");
-    if (n <= 0) { vh_log("no assets/game.gba in this ROM"); abort(); }
+#ifdef GBA_VALHALLA_JIT
+    static const char kRomPath[] = "game/game.gba";
+#else
+    static const char kRomPath[] = "assets/game.gba";
+#endif
+    const int32_t n = vh_asset_size(kRomPath);
+    if (n <= 0) { vh_log("no cartridge image in this ROM"); abort(); }
     g_m = new Machine();
+#ifdef GBA_VALHALLA_JIT
+    {   // The cartridge is immutable: map it (left out of snapshots and state hashes, SPEC 5).
+        void* mem = malloc(static_cast<size_t>(n));
+        if (vh_asset_map_n(kRomPath, sizeof kRomPath - 1, mem, static_cast<size_t>(n)) != n) { vh_log("cannot map the cartridge image"); abort(); }
+        g_m->rom_data = static_cast<const uint8_t*>(mem); g_m->rom_size = static_cast<size_t>(n);
+    }
+#else
     g_m->rom.resize(static_cast<size_t>(n));
-    vh_asset_read("assets/game.gba", g_m->rom.data(), g_m->rom.size());
+    vh_asset_read(kRomPath, g_m->rom.data(), g_m->rom.size());
+    g_m->rom_data = g_m->rom.data(); g_m->rom_size = g_m->rom.size();
+#endif
     auto& bus = g_m->bus; auto& ppu = g_m->ppu;
-    bus.set_rom(g_m->rom.data(), g_m->rom.size());
+    bus.set_rom(g_m->rom_data, g_m->rom_size);
     bus.enable_native_bios();  // no BIOS image: native HLE firmware services
     bus.io().set_ppu(&ppu);
     bus.io().set_bus(&bus);
     gbarecomp::set_active_bus(&bus);
     gbarecomp::set_active_ppu(&ppu);
     runtime_init(&bus);
-    const auto sha = gba::sha1(g_m->rom.data(), g_m->rom.size()).hex();
-    runtime_bind_native_ram_image(g_m->rom.data(), static_cast<uint32_t>(g_m->rom.size()), sha.c_str());
+#ifdef GBA_VALHALLA_JIT
+    vh_program_load();  // link the generated cartridge code and select its dispatch tables
+#endif
+    const auto sha = gba::sha1(g_m->rom_data, g_m->rom_size).hex();
+    runtime_bind_native_ram_image(g_m->rom_data, static_cast<uint32_t>(g_m->rom_size), sha.c_str());
     gba::bios_hle_set_mode(gba::BiosHleMode::On);  // catalog SWIs native; Halt/IntrWait/VBlankIntrWait via the firmware hook
     gba::bios_hle_set_interrupts_enabled(true);
     reset_cpu();
@@ -145,6 +167,9 @@ VH_EXPORT(valhalla_init) void valhalla_init(void) {
 }
 
 VH_EXPORT(valhalla_update) void valhalla_update(void) {
+#ifdef GBA_VALHALLA_JIT
+    vh_program_check();  // relink generated code the host dropped (snapshot restore, SPEC 21.4)
+#endif
     vh_pad pad; vh_input(0, &pad);
     g_m->bus.io().set_keyinput(keyinput_from_pad(pad));
     if (!step_frame()) { vh_log("frame did not complete"); abort(); }
@@ -158,4 +183,16 @@ VH_EXPORT(valhalla_render) void valhalla_render(void) {
         g_present[i] = fb ? (0xFF000000u | fb[3 * i] | (fb[3 * i + 1] << 8) | (fb[3 * i + 2] << 16)) : 0xFF000000u;
     vh_fb_present(g_present, W, H);
 }
+}
+
+// Generated code carries no strings: runtime_unimplemented_op("x", pc) became (id, pc).
+extern "C" void runtime_unimplemented_op_id(uint32_t id, uint32_t pc) {
+    char line[160];
+#ifdef GBA_VALHALLA_JIT
+    snprintf(line, sizeof line, "gbarecomp: unimplemented op '%s' at %08x", vh_program_op_name(id), pc);
+#else
+    snprintf(line, sizeof line, "gbarecomp: unimplemented op #%u at %08x", id, pc);
+#endif
+    vh_log(line);
+    abort();
 }

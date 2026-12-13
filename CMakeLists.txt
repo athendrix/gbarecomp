@@ -382,6 +382,7 @@ add_library(gbarecomp_recompile_core STATIC
     src/recompile/function_finder.cpp
     src/recompile/callback_discovery.cpp
     src/recompile/emit_function.cpp
+    src/recompile/c_emit.cpp
     src/recompile/ram_templates.cpp
     src/recompile/codegen_shards.cpp
     src/recompile/dispatch_table_entries.cpp

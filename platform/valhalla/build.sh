@@ -2,18 +2,21 @@
 # Build a statically recompiled GBA program as a Valhalla single-module ROM
 # (wasm32-wasip1, reactor): OUT/main.wasm.  See README.md in this directory.
 #
-#   build.sh GENERATED_DIR OUT_DIR
-#     GENERATED_DIR  output of `gba_recompile --rom X.gba --out GENERATED_DIR`
-#     OUT_DIR        gets main.wasm (and objects under OUT_DIR/obj)
+#   build.sh GENERATED_DIR OUT_DIR     static: one module with the cartridge code linked in (the POC;
+#                                      GENERATED_DIR is C++ or, with --lang c, C shards compiled by clang)
+#   build.sh --jit OUT_DIR             shared runtime: no cartridge; the code is loaded at startup from
+#                                      game/code.wasm with vh_code_load (SPEC 21), see README.md
+#     OUT_DIR        gets main.wasm (and objects under OUT_DIR/obj); --jit also abi_addrs.txt, gba_c_abi.h
 #   env: WASI_SDK (default /home/user/deps/wasi-sdk), OPT (default -O2), JOBS
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-GEN="$(cd "${1:?generated dir}" && pwd)"; OUT="${2:?out dir}"; mkdir -p "$OUT/obj"; OUT="$(cd "$OUT" && pwd)"
+JIT=0; if [ "${1:-}" = "--jit" ]; then JIT=1; shift; GEN=""; else GEN="$(cd "${1:?generated dir}" && pwd)"; shift; fi
+OUT="${1:?out dir}"; mkdir -p "$OUT/obj"; OUT="$(cd "$OUT" && pwd)"
 WASI_SDK="${WASI_SDK:-/home/user/deps/wasi-sdk}"
 VALHALLA_SDK="${VALHALLA_SDK:-/home/user/valhalla/guest/sdk-c}"   # valhalla.h (MIT/Apache/Zlib), included, never copied
 OPT="${OPT:--O2}"; JOBS="${JOBS:-$(nproc)}"
-CXX="$WASI_SDK/bin/clang++"
+CXX="$WASI_SDK/bin/clang++"; CC="$WASI_SDK/bin/clang"
 ARC="$ROOT/external/arm-recomp-core"
 
 # Exceptions: the engine uses throw for invariant violations. wasm EH (exnref) is compiled in;
@@ -25,7 +28,9 @@ CXXFLAGS=(--target=wasm32-wasip1 -mtail-call $OPT -g0 -std=gnu++20 -fwasm-except
   -DGBARECOMP_NATIVE_RAM_CODE_VIEWS=1 -DGBARECOMP_DMA_RAM_HLE=1 -DGBARECOMP_SCANLINE_HLE=1
   -DGBARECOMP_MP2K_SELECTION_HLE=1 -DGBARECOMP_NATIVE_MEMORY=1 -DGBARECOMP_NATIVE_PRESENTATION=1
   -I"$ROOT/src/armv4t" -I"$ARC/profiles/armv4t_gba" -I"$ARC/include" -I"$ROOT/src/gba" -I"$ROOT/src/debug"
-  -I"$ROOT/src/runtime" -I"$ROOT/src/recompile" -I"$GEN" -I"$VALHALLA_SDK")
+  -I"$ROOT/src/runtime" -I"$ROOT/src/recompile" -I"$HERE" -I"$VALHALLA_SDK")
+[ -n "$GEN" ] && CXXFLAGS+=(-I"$GEN")
+[ "$JIT" = 1 ] && CXXFLAGS+=(-DGBA_VALHALLA_JIT=1)
 
 SRC=(
   "$ARC"/profiles/armv4t_gba/{arm_decode,thumb_decode,arm_ir,interpreter}.cpp
@@ -33,16 +38,51 @@ SRC=(
   "$ROOT"/src/gba/*.cpp
   "$ROOT"/src/runtime/{runtime_bus_bridge,bios_hle,bios_interrupt_hle,generated_dispatch,arm_cpu_bridge,mp2k_runtime,execution_coverage,self_heal_cluster,heal_gate,runtime_arm_default_aborts,mod_function_hooks,codebreaker}.cpp
   "$ROOT"/src/runtime/generated_bios/bios_dispatch_stub.cpp "$HERE"/overlay_stub.cpp "$HERE"/wasm_stubs.cpp "$HERE"/valhalla_host.cpp
-  "$GEN"/*.cpp
 )
-objname() { echo "$OUT/obj/$(echo "$1" | md5sum | cut -c1-8)_$(basename "$1" .cpp).o"; }
+if [ "$JIT" = 1 ]; then SRC+=("$HERE"/program_loader.cpp "$HERE"/jit_exports.cpp "$HERE"/abi_check.cpp)
+else SRC+=("$GEN"/*.cpp); fi
+CSRC=(); [ -n "$GEN" ] && CSRC=("$GEN"/*.c)
+objname() { echo "$OUT/obj/$(echo "$1" | md5sum | cut -c1-8)_$(basename "$1" | sed "s/\\.[a-z]*$//").o"; }
 compile() { local o; o="$(objname "$1")"
   if [ ! -f "$o" ] || [ "$1" -nt "$o" ] || [ "$HERE/build.sh" -nt "$o" ]; then "$CXX" @"$OUT/flags.rsp" -c "$1" -o "$o" || { echo "FAILED $1" >&2; return 1; }; fi; }
 printf '%s\n' "${CXXFLAGS[@]}" | sed 's/"/\\"/g' > "$OUT/flags.rsp"
-export -f compile objname; export CXX OUT HERE
+# C shards (--lang c) go through clang as C99 with the same target and defines.
+CFLAGS=(); for f in "${CXXFLAGS[@]}"; do case "$f" in -std=*|-fwasm-exceptions|-mllvm|-wasm-use-legacy-eh=false) ;; *) CFLAGS+=("$f");; esac; done
+printf '%s\n' "${CFLAGS[@]}" -std=gnu11 -Wno-everything | sed 's/"/\\"/g' > "$OUT/cflags.rsp"
+compile_c() { local o; o="$(objname "$1")"
+  if [ ! -f "$o" ] || [ "$1" -nt "$o" ] || [ "$HERE/build.sh" -nt "$o" ]; then "$CC" @"$OUT/cflags.rsp" -x c -c "$1" -o "$o" || { echo "FAILED $1" >&2; return 1; }; fi; }
+export -f compile compile_c objname; export CXX CC OUT HERE
 printf '%s\n' "${SRC[@]}" | xargs -P "$JOBS" -I{} bash -c 'compile {}'
-objs=(); for s in "${SRC[@]}"; do objs+=("$(objname "$s")"); done
+[ ${#CSRC[@]} -gt 0 ] && printf '%s\n' "${CSRC[@]}" | xargs -P "$JOBS" -I{} bash -c 'compile_c {}'
+objs=(); for s in "${SRC[@]}" "${CSRC[@]}"; do objs+=("$(objname "$s")"); done
+LINKX=(); if [ "$JIT" = 1 ]; then
+  LINKX+=(-Wl,--export-table,--growable-table)
+  # data symbols generated code reads/writes: exported as immutable globals so their addresses can be read back
+  while read -r name; do LINKX+=("-Wl,--export=$name"); done < <(sed -n 's/^VAR(\([A-Za-z0-9_]*\),.*/\1/p' "$HERE/gba_abi.def")
+fi
 "$CXX" --target=wasm32-wasip1 -mtail-call $OPT -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -mexec-model=reactor -Wl,--strip-all \
   -Wl,-z,stack-size=2097152 -Wl,--export=valhalla_init,--export=valhalla_update,--export=valhalla_render \
-  "${objs[@]}" -lwasi-emulated-signal -lwasi-emulated-process-clocks -Wl,--error-limit=0 -o "$OUT/main.wasm"
+  "${LINKX[@]}" "${objs[@]}" -lwasi-emulated-signal -lwasi-emulated-process-clocks -Wl,--error-limit=0 -o "$OUT/main.wasm"
 ls -l "$OUT/main.wasm"
+
+if [ "$JIT" = 1 ]; then
+  # abi_addrs.txt: `name 0xADDR` per VAR (generated code is compiled against these fixed addresses).
+  "${WASM_TOOLS:-wasm-tools}" print "$OUT/main.wasm" > "$OUT/main.wat"
+  : > "$OUT/abi_addrs.txt"
+  while read -r name; do
+    g="$(grep -o "(export \"$name\" (global [0-9]*))" "$OUT/main.wat" | grep -o '[0-9]*' | tail -1)"
+    addr="$(grep -E "^\s*\(global \(;$g;\)" "$OUT/main.wat" | grep -o 'i32.const [0-9]*' | grep -o '[0-9]*$')"
+    [ -n "$addr" ] || { echo "no address for $name" >&2; exit 1; }
+    printf '%s 0x%x\n' "$name" "$addr" >> "$OUT/abi_addrs.txt"
+  done < <(sed -n 's/^VAR(\([A-Za-z0-9_]*\),.*/\1/p' "$HERE/gba_abi.def")
+  rm -f "$OUT/main.wat"
+  # gba_c_abi.h: the prelude gbacc compiles generated code against (declarations from gba_abi.def).
+  "$CC" -E -P -x c - -o "$OUT/gba_c_abi.h" <<EOP
+#define FN(ret, name, params, args) ret name params;
+#define VAR(name, ...) extern __VA_ARGS__;
+#include "$HERE/gba_c_abi_types.h"
+#include "$HERE/gba_abi.def"
+#include "$HERE/gba_c_abi_inline.h"
+EOP
+  cat "$OUT/abi_addrs.txt"
+fi
