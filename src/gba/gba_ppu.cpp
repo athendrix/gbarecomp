@@ -277,19 +277,19 @@ void GbaPpu::set_view_margins(uint32_t left, uint32_t right,
 }
 
 GbaPpu::TickEvents GbaPpu::tick(uint32_t cycles, uint16_t vcount_compare) {
-    // Coarse but correct: walk dot-by-dot, advancing scanline counters
-    // as we cross dot boundaries. The cycle_in_dot_ accumulator lets
-    // sub-dot ticks (less than 4 cycles) stash residue for the next
-    // call.
+    // Advance whole dots in bulk, stopping only at the next HBlank/end-of-scanline boundary.
     TickEvents ev{};
     cycle_in_dot_ += cycles;
-    while (cycle_in_dot_ >= kCyclesPerDot) {
-        cycle_in_dot_ -= kCyclesPerDot;
-        bool was_visible = (dot_in_scanline_ < kDotsVisible);
-        ++dot_in_scanline_;
-        if (was_visible && dot_in_scanline_ == kDotsVisible) {
-            ev.hblank_started = true;
-        }
+    uint32_t dots = cycle_in_dot_ / kCyclesPerDot;
+    cycle_in_dot_ -= dots * kCyclesPerDot;
+    while (dots) {
+        const bool was_visible = (dot_in_scanline_ < kDotsVisible);
+        const uint32_t boundary = was_visible ? kDotsVisible : kDotsPerScanline;
+        uint32_t step = boundary - dot_in_scanline_;
+        if (step > dots) step = dots;
+        dots -= step;
+        dot_in_scanline_ += step;
+        if (was_visible && dot_in_scanline_ == kDotsVisible) ev.hblank_started = true;
         if (dot_in_scanline_ >= kDotsPerScanline) {
             dot_in_scanline_ = 0;
             bool was_in_visible_window = (scanline_ < kLinesVisible);
@@ -300,12 +300,8 @@ GbaPpu::TickEvents GbaPpu::tick(uint32_t cycles, uint16_t vcount_compare) {
                 ev.frame_completed = true;
             }
             vcount_ = static_cast<uint16_t>(scanline_);
-            if (was_in_visible_window && scanline_ == kLinesVisible) {
-                ev.vblank_started = true;
-            }
-            if (vcount_ == vcount_compare) {
-                ev.vcount_matched = true;
-            }
+            if (was_in_visible_window && scanline_ == kLinesVisible) ev.vblank_started = true;
+            if (vcount_ == vcount_compare) ev.vcount_matched = true;
         }
     }
     return ev;
@@ -1592,6 +1588,8 @@ void render_scanline_impl(uint8_t* rgb,
     return;
 }
 
+#include "gba_ppu_fast.inc"
+
 void render_scanline_internal(uint8_t* rgb, uint32_t y, uint16_t dispcnt,
                               const uint8_t* io, const uint8_t* vram,
                               const uint8_t* oam, const uint8_t* pal,
@@ -1602,6 +1600,26 @@ void render_scanline_internal(uint8_t* rgb, uint32_t y, uint16_t dispcnt,
         !foreign_presentation_internal::screen_overlay()) {
 #if defined(GBARECOMP_ORDERED_DRAW_TEST_COVERAGE)
         ++ordered_draw_test_rows;
+#endif
+#if defined(GBARECOMP_SCANLINE_HLE)
+        if (width == GbaPpu::kScreenWidth && height == GbaPpu::kScreenHeight) {
+#if defined(GBARECOMP_PPU_VERIFY)
+            if (y < height) {
+                uint8_t ref[GbaPpu::kScreenWidth * 3];
+                std::memcpy(ref, rgb + y * width * 3, sizeof ref);
+                render_scanline_impl<true>(rgb,y,dispcnt,io,vram,oam,pal,width,height);
+                std::memcpy(ref, rgb + y * width * 3, sizeof ref);
+                render_scanline_fast(rgb,y,dispcnt,io,vram,oam,pal);
+                if (std::memcmp(ref, rgb + y * width * 3, sizeof ref)) {
+                    std::fprintf(stderr, "PPU_VERIFY mismatch y=%u dispcnt=%04x\n", y, dispcnt);
+                    std::abort();
+                }
+                return;
+            }
+#endif
+            render_scanline_fast(rgb,y,dispcnt,io,vram,oam,pal);
+            return;
+        }
 #endif
         render_scanline_impl<true>(rgb,y,dispcnt,io,vram,oam,pal,width,height);
         return;
