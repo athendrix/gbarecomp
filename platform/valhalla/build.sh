@@ -7,7 +7,7 @@
 #   build.sh --jit OUT_DIR             shared runtime: no cartridge; the code is loaded at startup from
 #                                      game/code.wasm with vh_code_load (SPEC 21), see README.md
 #     OUT_DIR        gets main.wasm (and objects under OUT_DIR/obj); --jit also abi_addrs.txt, gba_c_abi.h
-#   env: WASI_SDK (default /home/user/deps/wasi-sdk), OPT (default -O2), JOBS
+#   env: WASI_SDK (default /home/user/deps/wasi-sdk), OPT (default -O2 -mbulk-memory -msimd128), JOBS
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -15,7 +15,7 @@ JIT=0; if [ "${1:-}" = "--jit" ]; then JIT=1; shift; GEN=""; else GEN="$(cd "${1
 OUT="${1:?out dir}"; mkdir -p "$OUT/obj"; OUT="$(cd "$OUT" && pwd)"
 WASI_SDK="${WASI_SDK:-/home/user/deps/wasi-sdk}"
 VALHALLA_SDK="${VALHALLA_SDK:-/home/user/valhalla/guest/sdk-c}"   # valhalla.h (MIT/Apache/Zlib), included, never copied
-OPT="${OPT:--O2}"; JOBS="${JOBS:-$(nproc)}"
+OPT="${OPT:--O2 -mbulk-memory -msimd128}"; JOBS="${JOBS:-$(nproc)}"
 CXX="$WASI_SDK/bin/clang++"; CC="$WASI_SDK/bin/clang"
 ARC="$ROOT/external/arm-recomp-core"
 
