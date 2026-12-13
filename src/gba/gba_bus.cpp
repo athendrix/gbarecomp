@@ -98,6 +98,9 @@ void GbaBus::serialize(gbarecomp::debug::SnapshotWriter& w) const {
 }
 
 void GbaBus::deserialize(gbarecomp::debug::SnapshotReader& r) {
+#if defined(GBARECOMP_VRAM_DIRTY)
+    vram_dirty_mark_all();
+#endif
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
     invalidate_draw_memory();
 #endif
@@ -498,6 +501,9 @@ void GbaBus::write8(uint32_t addr, uint8_t v) {
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
                 if (draw_memory_ && !draw_vram_alias_exposed_) draw_memory_->mark(off, 1);
 #endif
+#if defined(GBARECOMP_VRAM_DIRTY)
+                vram_dirty_mark(off, 1);
+#endif
             }
             return;
         case Region::Oam:   oam_[off] = v; return;
@@ -563,6 +569,9 @@ void GbaBus::write16(uint32_t addr, uint16_t v) {
                 store_u16(&vram_[off], v);
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
                 if (draw_memory_ && !draw_vram_alias_exposed_) draw_memory_->mark(off, 2);
+#endif
+#if defined(GBARECOMP_VRAM_DIRTY)
+                vram_dirty_mark(off, 2);
 #endif
             }
             return;
@@ -648,6 +657,9 @@ void GbaBus::write32(uint32_t addr, uint32_t v) {
                 store_u32(&vram_[off], v);
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
                 if (draw_memory_ && !draw_vram_alias_exposed_) draw_memory_->mark(off, 4);
+#endif
+#if defined(GBARECOMP_VRAM_DIRTY)
+                vram_dirty_mark(off, 4);
 #endif
             }
             return;

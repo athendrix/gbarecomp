@@ -191,6 +191,9 @@ public:
     uint8_t* iwram_ptr() { return iwram_.data(); }
     uint8_t* pal_ptr()   { return pal_.data();   }
     uint8_t* vram_ptr()  {
+#if defined(GBARECOMP_VRAM_DIRTY)
+        vram_dirty_mark_all();   // an escaped pointer may write without the bus chokepoint
+#endif
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
         // An escaped pointer may write after any later draw. Compare every
         // block before the next native publication for this bus's lifetime.
@@ -210,6 +213,21 @@ public:
     void invalidate_draw_memory();
 #endif
     uint8_t* oam_ptr()   { return oam_.data();   }
+#if defined(GBARECOMP_VRAM_DIRTY)
+    // Presentation capture (platform/valhalla GPU path): a bitmap of the 32-byte VRAM blocks written
+    // through the bus since the last clear. Host presentation bookkeeping; it only ever causes
+    // extra comparisons, never a different emulation result.
+    static constexpr std::size_t kVramDirtyWords = 96u * 1024u / 32u / 64u;
+    bool vram_dirty_any() const { return vram_dirty_any_; }
+    const uint64_t* vram_dirty_bits() const { return vram_dirty_; }
+    void vram_dirty_clear() { for (auto& w : vram_dirty_) w = 0; vram_dirty_any_ = false; }
+    void vram_dirty_mark_all() { for (auto& w : vram_dirty_) w = ~uint64_t{0}; vram_dirty_any_ = true; }
+    void vram_dirty_mark(std::size_t off, std::size_t size) {
+        const std::size_t last = (off + size - 1u) >> 5;
+        for (std::size_t b = off >> 5; b <= last; ++b) vram_dirty_[b >> 6] |= uint64_t{1} << (b & 63u);
+        vram_dirty_any_ = true;
+    }
+#endif
 
     // Native ordinary-memory access. Uses the same backing bytes and mirrors
     // as the bus; device/edge accesses and observed writes use the bus service.
@@ -387,6 +405,10 @@ private:
     std::size_t unmapped_count_ = 0;
 
     BusWriteObserver* write_observer_ = nullptr;  // P6 gate hook; null in play
+#if defined(GBARECOMP_VRAM_DIRTY)
+    uint64_t vram_dirty_[kVramDirtyWords] = {};
+    bool vram_dirty_any_ = true;
+#endif
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
     std::unique_ptr<GbaDrawMemory> draw_memory_;
     bool draw_vram_alias_exposed_ = false;

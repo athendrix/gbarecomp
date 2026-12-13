@@ -37,6 +37,11 @@ VH_ABI_BASE=$(sed -n 's/^#define VH_ABI_BASE  *\(0x[0-9a-fA-F]*\)u.*/\1/p' "$HER
 [ "$JIT" = 1 ] && CXXFLAGS+=(-DGBA_VALHALLA_JIT=1 "-DGBARECOMP_ABI_VAR=__attribute__((section(\".rodata.vh_abi\")))")
 [ -n "${VH_FORCE_INTERP:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_FORCE_INTERP=1)   # reference: interpreter only (generated code unused)
 [ -n "${VH_WINDOW:-}" ] && CXXFLAGS+=(-DGBA_VH_WINDOW=$VH_WINDOW)   # test: smaller windows exercise cross-window calls
+# GPU tier (SPEC 6.1): the PPU records per-line state in update, render composes on the GPU (gba_gpu_*.c*).
+# VH_GPU=1 builds that variant (declare graphics = "webgpu-compat" in its manifest); VH_GPU=verify also composes on the CPU
+# and shows where the GPU output ever differed (all black = identical).
+[ -n "${VH_GPU:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_GPU=1 -DGBARECOMP_VRAM_DIRTY=1)
+[ "${VH_GPU:-}" = verify ] && CXXFLAGS+=(-DGBA_VALHALLA_GPU_VERIFY=1)
 [ -n "${VH_TRACE:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_TRACE=1)   # debug: ring of recent function entries on a fatal dispatch miss
 
 SRC=(
@@ -49,6 +54,7 @@ SRC=(
 if [ "$JIT" = 1 ]; then SRC=("$HERE"/vh_abi.cpp "${SRC[@]}" "$HERE"/program_loader.cpp "$HERE"/jit_exports.cpp "$HERE"/abi_check.cpp)
 else SRC+=("$GEN"/*.cpp); fi
 CSRC=(); [ -n "$GEN" ] && CSRC=("$GEN"/*.c)
+[ -n "${VH_GPU:-}" ] && SRC+=("$HERE"/gba_gpu_capture.cpp) && CSRC+=("$HERE"/gba_gpu_present.c "$VALHALLA_SDK"/valhalla_webgpu.c)
 objname() { echo "$OUT/obj/$(echo "$1" | md5sum | cut -c1-8)_$(basename "$1" | sed "s/\\.[a-z]*$//").o"; }
 compile() { local o; o="$(objname "$1")"
   if [ ! -f "$o" ] || [ "$1" -nt "$o" ] || [ "$HERE/build.sh" -nt "$o" ]; then "$CXX" @"$OUT/flags.rsp" -c "$1" -o "$o" || { echo "FAILED $1" >&2; return 1; }; fi; }

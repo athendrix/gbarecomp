@@ -3266,6 +3266,7 @@ void GbaPpu::render_scanline(uint32_t y,
         state.y += pd;
     }
 
+    if (line_sink_ && line_sink_->line(y, dispcnt, affine_io.data(), vram, oam, pal)) return;
     if (!rasterization_enabled_) return;
 #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
     if (!native_draw_enabled_) throw std::logic_error("native renderer disabled in native build");
@@ -3396,7 +3397,8 @@ void GbaPpu::mark_framebuffer_latched() {
     // partial raster (or a framebuffer with an obsolete stride) complete.
     has_latched_fb_ = native_latched_ != nullptr || !rasterization_enabled_;
 #else
-    if (rasterization_enabled_)
+    frame_consumed_ = line_sink_ && line_sink_->frame_end();
+    if (rasterization_enabled_ && !frame_consumed_)
         std::memcpy(latched_fb_.data(), work_fb_.data(), render_bytes());
     has_latched_fb_ = true;
 #endif

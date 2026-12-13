@@ -21,6 +21,9 @@
 #include "vh_fast_mem.h"
 #include "../gba/sha1.h"
 #include "valhalla.h"
+#ifdef GBA_VALHALLA_GPU
+#include "gba_gpu_capture.h"
+#endif
 #ifdef GBA_VALHALLA_JIT
 #include "program_loader.h"
 #endif
@@ -214,7 +217,9 @@ void push_audio() {
 extern "C" {
 VH_EXPORT(valhalla_init) void valhalla_init(void) {
     vh_declare_stack_scratch();
+#ifndef GBA_VALHALLA_GPU
     vh_scratch(g_present, sizeof g_present);
+#endif
 #ifdef GBA_VALHALLA_JIT
     static const char kRomPath[] = "game/game.gba";
 #else
@@ -243,6 +248,21 @@ VH_EXPORT(valhalla_init) void valhalla_init(void) {
     gbarecomp::set_active_bus(&bus);
     gbarecomp::set_active_ppu(&ppu);
     runtime_init(&bus);
+#ifdef GBA_VALHALLA_GPU
+    // GPU tier: the PPU records per-line compositor inputs in update; render composes on the GPU.
+    // GBA_VALHALLA_GPU_VERIFY (debug) keeps composing on the CPU too and shows where the two differ.
+#ifdef GBA_VALHALLA_GPU_VERIFY
+    gbagpu_capture_attach(&bus, &ppu, true);
+#else
+    gbagpu_capture_attach(&bus, &ppu, false);
+#endif
+    {
+        void* regs[2]; uint32_t sizes[2]; int n = 0;
+        gbagpu_scratch_regions(regs, sizes, &n);
+        for (int i = 0; i < n; ++i) vh_scratch(regs[i], sizes[i]);
+        if (!gbagpu_init()) { vh_log("gbarecomp/valhalla: GPU setup failed"); abort(); }
+    }
+#endif
 #ifdef GBA_VALHALLA_JIT
     vh_program_load();  // link the generated cartridge code and select its dispatch tables
 #endif
@@ -281,11 +301,28 @@ VH_EXPORT(valhalla_update) void valhalla_update(void) {
                  g_cov_tick, static_cast<unsigned long long>(g_runtime_compiled_guest_instructions),
                  static_cast<unsigned long long>(gbarecomp::self_heal_interpreted_insns()), gbarecomp::self_heal_distinct_misses());
         vh_log(line);
+#ifdef GBA_VALHALLA_GPU
+        const GbaGpuRec* r = gbagpu_capture_rec();
+        snprintf(line, sizeof line, "gbarecomp/valhalla: GPU path: %u frames recorded, %u left the GPU path part-way (CPU tail), %u mid-frame VRAM change lines",
+                 r->frame, r->stat_hybrid, r->stat_changes);
+        vh_log(line);
+#endif
     }
 }
 
 VH_EXPORT(valhalla_render) void valhalla_render(void) {
     auto& ppu = g_m->ppu;
+#ifdef GBA_VALHALLA_GPU
+    {
+        const uint8_t* cpu = ppu.has_latched_framebuffer() ? ppu.latched_framebuffer() : nullptr;
+        int verify = 0;
+#ifdef GBA_VALHALLA_GPU_VERIFY
+        verify = 1;
+#endif
+        gbagpu_render(gbagpu_capture_rec(), cpu, verify);
+        return;
+    }
+#endif
     const uint8_t* fb = ppu.has_latched_framebuffer() ? ppu.latched_framebuffer() : nullptr;
     for (int i = 0; i < W * H; ++i)
         g_present[i] = fb ? (0xFF000000u | fb[3 * i] | (fb[3 * i + 1] << 8) | (fb[3 * i + 2] << 16)) : 0xFF000000u;

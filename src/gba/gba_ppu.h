@@ -80,6 +80,21 @@ public:
     };
     void set_presentation_observer(PresentationObserver* observer) { presentation_ = observer; }
     PresentationObserver* presentation_observer() const { return presentation_; }
+    // Optional line sink (host presentation only, never serialized): lets a host record each visible
+    // line's compositor inputs instead of composing pixels in the emulation tick (the Valhalla GPU
+    // path, platform/valhalla/gba_gpu_capture.cpp). `line` runs from render_scanline at the raster
+    // boundary with the effective IO image (hidden BG2/BG3 affine accumulators already folded in as
+    // ref + y*delta, exactly what the compositor receives). Returning true means "consumed": no
+    // pixels are composed for that line. `frame_end` runs when the finished frame is latched
+    // (VBlank start); it returns true when every line of the frame was consumed, in which case the
+    // latched RGB frame is not refreshed (it would hold stale pixels).
+    struct LineSink {
+        virtual ~LineSink() = default;
+        virtual bool line(uint32_t y, uint16_t dispcnt, const uint8_t* io, const uint8_t* vram,
+                          const uint8_t* oam, const uint8_t* pal) = 0;
+        virtual bool frame_end() = 0;
+    };
+    void set_line_sink(LineSink* sink) { line_sink_ = sink; }
     // Timing-only canonical consoles retain all PPU events/affine state and
     // invoke their observer, but keep native pixel buffers zero. Every console
     // in a network match uses this policy; only its host mirror draws pixels.
@@ -233,6 +248,8 @@ private:
     bool deferred_hd_ = false;
     HighResolutionAffineProvider high_resolution_provider_ = nullptr;
     PresentationObserver* presentation_ = nullptr; // borrowed; not serialized
+    LineSink* line_sink_ = nullptr;                // borrowed; not serialized
+    bool frame_consumed_ = false;                  // the sink took the whole frame (host state)
     bool rasterization_enabled_ = true; // host configuration, not serialized
     uint32_t scanline_        = 0;   // 0..227
     uint32_t dot_in_scanline_ = 0;   // 0..307 (in dots, not cycles)
