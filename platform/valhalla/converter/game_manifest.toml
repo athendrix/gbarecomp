@@ -6,7 +6,7 @@ version = "0.1.0"
 abi = "0.1"
 
 [requirements]
-memory_max_mb = 32
+memory_max_mb = @MEMORY_MB@
 graphics = "fb2d"
 inputs = ["gamepad"]
 tick_hz = 60

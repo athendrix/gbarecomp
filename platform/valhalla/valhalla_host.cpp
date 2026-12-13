@@ -12,6 +12,7 @@
 
 #include "bios_hle.h"
 #include "gba_bus.h"
+#include "gba_rom_header.h"
 #include "gba_ppu.h"
 #include "runtime.h"
 #include "runtime_arm.h"
@@ -23,6 +24,7 @@
 #include "program_loader.h"
 #endif
 
+void vh_host_program_selected();
 namespace {
 constexpr int W = 240, H = 160, OUT_RATE = 48000, OUT_PER_TICK = OUT_RATE / 60;
 
@@ -54,6 +56,75 @@ void reset_cpu() {
     g_cpu.banked_sp[ARM_BANK_IRQ] = 0x03007FA0;
     g_cpu.banked_sp[ARM_BANK_USER] = 0x03007F00;
 }
+
+// Cartridge battery save: the chip type comes from the SDK signature in the cartridge (as the desktop
+// runtime does); contents persist in Valhalla save slot 0 (written once the game stops writing for a
+// few frames), seeded from game/initial.sav when the player has no save yet.
+struct SaveHost { bool enabled = false; uint64_t seen = 0; uint32_t quiet = 0; } g_save;
+std::vector<uint8_t> save_image(gba::GbaSave& sv) {
+    return sv.flash_enabled() ? sv.flash_bytes() : sv.sram_enabled() ? sv.sram_bytes() : sv.eeprom_bytes();
+}
+void save_attach(gba::GbaBus& bus, const uint8_t* rom, size_t rom_size) {
+    auto& sv = bus.save();
+    switch (gba::detect_save_type(rom, rom_size)) {
+    case gba::SaveType::SRAM:     sv.configure_sram(); break;
+    case gba::SaveType::Flash1M:  sv.configure_flash(0x20000); break;
+    case gba::SaveType::Flash512: sv.configure_flash(0x10000); break;
+    case gba::SaveType::EEPROM:   sv.configure_eeprom(8 * 1024); break;
+    default: return;
+    }
+    g_save.enabled = true;
+    std::vector<uint8_t> img;
+    int32_t n = vh_save_read(0, nullptr, 0);
+    const char* src = "slot 0";
+    if (n > 0) { img.resize(static_cast<size_t>(n)); vh_save_read(0, img.data(), img.size()); }
+    else {
+        n = vh_asset_size("game/initial.sav"); src = "game/initial.sav";
+        if (n > 0) { img.resize(static_cast<size_t>(n)); vh_asset_read("game/initial.sav", img.data(), img.size()); }
+    }
+    // Emulator-written saves may carry a 16-byte RTC footer after the chip image; the chip ignores it.
+    const size_t chip = sv.flash_enabled() ? sv.flash_size() : sv.sram_enabled() ? sv.sram_size() : sv.eeprom_size();
+    if (img.size() > chip && img.size() <= chip + 16) img.resize(chip);
+    if (!img.empty()) {
+        bool ok = sv.flash_enabled() ? sv.load_flash_bytes(img.data(), img.size()) : sv.sram_enabled() ? sv.load_sram_bytes(img.data(), img.size()) : sv.load_eeprom_bytes(img.data(), img.size());
+        char line[96]; snprintf(line, sizeof line, "gbarecomp/valhalla: save chip loaded from %s (%zu bytes)%s", src, img.size(), ok ? "" : " FAILED");
+        vh_log(line);
+    }
+    g_save.seen = sv.write_seq();
+}
+void save_flush_if_settled() {
+    if (!g_save.enabled) return;
+    auto& sv = g_m->bus.save();
+    const uint64_t seq = sv.write_seq();
+    if (seq != g_save.seen) { g_save.seen = seq; g_save.quiet = 0; return; }
+    if (sv.dirty() && ++g_save.quiet >= 8) {
+        const auto img = save_image(sv);
+        vh_save_write(0, img.data(), img.size());
+        sv.clear_dirty(); g_save.quiet = 0;
+    }
+}
+
+#ifdef GBA_VALHALLA_TRACE
+// Debug builds: ring of the last guest function entries, printed before a fatal dispatch miss.
+extern "C" void (*g_runtime_miss_context_hook)(void);
+uint32_t g_ring[64]; uint32_t g_ring_n;
+void ring_entry(uint32_t pc) { g_ring[g_ring_n++ & 63] = pc; }
+void ring_dump() {
+    char line[600]; int n = 0;
+    for (uint32_t i = 0; i < 64; ++i) n += snprintf(line + n, sizeof line - n, "%08x ", g_ring[(g_ring_n + i) & 63]);
+    vh_log("recent function entries (oldest first):"); vh_log(line);
+    runtime_trace_dump_recent(40);
+}
+#endif
+
+}  // namespace
+// Called once the cartridge's dispatch tables are selected (immediately in a static build, after the last code
+// window is linked in a JIT build): the native RAM views bind the cartridge image to the selected templates.
+void vh_host_program_selected() {
+    const auto sha = gba::sha1(g_m->rom_data, g_m->rom_size).hex();
+    runtime_bind_native_ram_image(g_m->rom_data, static_cast<uint32_t>(g_m->rom_size), sha.c_str());
+}
+namespace {
 
 uint16_t keyinput_from_pad(const vh_pad& p) {
     const uint32_t b = p.buttons;
@@ -92,7 +163,11 @@ bool step_frame() {
                 budget -= chunk;
             }
         } else {
+#ifdef GBA_VALHALLA_FORCE_INTERP
+            runtime_force_interp_step();   // reference mode: interpret every instruction, no generated code
+#else
             runtime_dispatch(g_cpu.R[15]);
+#endif
         }
         if (g_runtime_vblank_starts != start) return true;
     }
@@ -146,6 +221,7 @@ VH_EXPORT(valhalla_init) void valhalla_init(void) {
 #endif
     auto& bus = g_m->bus; auto& ppu = g_m->ppu;
     bus.set_rom(g_m->rom_data, g_m->rom_size);
+    save_attach(bus, g_m->rom_data, g_m->rom_size);
     bus.enable_native_bios();  // no BIOS image: native HLE firmware services
     bus.io().set_ppu(&ppu);
     bus.io().set_bus(&bus);
@@ -155,12 +231,19 @@ VH_EXPORT(valhalla_init) void valhalla_init(void) {
 #ifdef GBA_VALHALLA_JIT
     vh_program_load();  // link the generated cartridge code and select its dispatch tables
 #endif
-    const auto sha = gba::sha1(g_m->rom_data, g_m->rom_size).hex();
-    runtime_bind_native_ram_image(g_m->rom_data, static_cast<uint32_t>(g_m->rom_size), sha.c_str());
-    gba::bios_hle_set_mode(gba::BiosHleMode::On);  // catalog SWIs native; Halt/IntrWait/VBlankIntrWait via the firmware hook
+#ifndef GBA_VALHALLA_JIT
+    vh_host_program_selected();
+#endif
+    gba::bios_hle_set_mode(gba::BiosHleMode::Native);  // BIOS-free bus (as runtime.cpp): SWI catalog incl. SoftReset/RegisterRamReset native, others abort loudly
     gba::bios_hle_set_interrupts_enabled(true);
     reset_cpu();
+#ifdef GBA_VALHALLA_TRACE
+    g_runtime_fn_entry_hook = ring_entry; g_runtime_miss_context_hook = ring_dump; g_runtime_trace_enabled = 1; setenv("GBARECOMP_SELFHEAL_VERBOSE", "1", 1);
+#endif
     gbarecomp::self_heal_reset();
+#ifdef GBA_VALHALLA_FORCE_INTERP
+    g_force_interp = 1;
+#endif
     g_cpu.R[15] = 0x08000000u;
     gba::bios_hle_boot_skip(0x08000000u);
     vh_log("gbarecomp/valhalla: native HLE BIOS, recompiled cartridge code, interpreter fallback only");
@@ -168,12 +251,13 @@ VH_EXPORT(valhalla_init) void valhalla_init(void) {
 
 VH_EXPORT(valhalla_update) void valhalla_update(void) {
 #ifdef GBA_VALHALLA_JIT
-    vh_program_check();  // relink generated code the host dropped (snapshot restore, SPEC 21.4)
+    if (!vh_program_check()) return;  // relink generated code the host dropped (snapshot restore, SPEC 21.4)
 #endif
     vh_pad pad; vh_input(0, &pad);
     g_m->bus.io().set_keyinput(keyinput_from_pad(pad));
     if (!step_frame()) { vh_log("frame did not complete"); abort(); }
     push_audio();
+    save_flush_if_settled();
 }
 
 VH_EXPORT(valhalla_render) void valhalla_render(void) {

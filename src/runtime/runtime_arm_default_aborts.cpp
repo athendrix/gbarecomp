@@ -1231,13 +1231,17 @@ extern "C" void runtime_force_interp_step(void) {
 // runtime_dispatch_miss — Stage-1 self-healing entry: log the miss, enqueue a
 // Stage-2 heal (so the NEXT hit dispatches native), then bridge through the
 // interpreter via runtime_bridge_interpret. See that function's note above.
+// Optional host diagnostic run just before a fatal dispatch miss (e.g. a ring of recent function entries).
+extern "C" void (*g_runtime_miss_context_hook)(void) = nullptr;
+
 extern "C" void runtime_dispatch_miss(uint32_t target_pc) {
     const std::uint32_t entry_pc = target_pc & ~1u;
     const bool entry_thumb = (g_cpu.cpsr & CPSR_T_BIT) != 0;
     if (entry_pc < 0x00004000u) {
         if (const auto* bus = gbarecomp::active_bus(); bus && bus->native_bios()) {
-            fatal_abort("runtime_arm: native BIOS service is missing at 0x%08X (%s).\n",
-                        entry_pc, entry_thumb ? "Thumb" : "ARM");
+            if (g_runtime_miss_context_hook) g_runtime_miss_context_hook();
+            fatal_abort("runtime_arm: native BIOS service is missing at 0x%08X (%s). cpsr=%08X lr=%08X sp=%08X r0=%08X r1=%08X\n",
+                        entry_pc, entry_thumb ? "Thumb" : "ARM", g_cpu.cpsr, g_cpu.R[14], g_cpu.R[13], g_cpu.R[0], g_cpu.R[1]);
         }
     }
     static bool miss_ewram_captured = false;

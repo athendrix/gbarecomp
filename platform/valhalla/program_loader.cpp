@@ -1,9 +1,10 @@
 // program_loader.cpp - see program_loader.h and README.md ("Linking").
 //
-// game/code.wasm exports every recompiled function by name and imports only env.memory, env.table and
-// env.jit_* (jit_exports.cpp). Valhalla allows 256 exports per vh_code_load, so a large cartridge is
-// linked as several instances of the same module (same bytes, a different 256-name window of exports);
-// they share memory and table, and direct calls between functions stay inside one instance.
+// game/code_NNN.wasm: the recompiled functions in windows of 256 (program.bin name order), one module per
+// window, each exporting its own functions and importing only env.memory, env.table and env.jit_*
+// (jit_exports.cpp). Valhalla allows 256 exports per vh_code_load and a module of at most 4 MB, so a
+// large cartridge is a series of modules; a call into another window is a stub in the caller's module that
+// does return_call_indirect through g_vh_book.slot[function index] (filled in as each window is linked).
 #include "program_loader.h"
 
 #include <algorithm>
@@ -42,23 +43,27 @@ struct Program {
     RuntimeNativeProgram program{};
     std::vector<GbaSymbol> symbols;
     std::vector<std::string> ops;
-    // code (the module itself is a read-only mapped asset)
-    const uint8_t* wasm = nullptr; uint32_t wasm_len = 0;
-    uint32_t chunks = 0;
+    uint32_t chunks = 0; uint32_t wasm_total = 0;
+    uint32_t accounting = 0; bool selected = false, dispatch_applied = false;
 } g;
 
 // JIT bookkeeping lives in declared scratch memory (SPEC 21.4): snapshots store it as zeros and
 // restores never write it, so it neither enters state hashes nor is rolled back with them.
 constexpr uint32_t kMaxFunctions = 65536, kMaxChunks = kMaxFunctions / 256;
 struct Book {
+    uint32_t slot[kMaxFunctions];   // per function: table slot of its export (read by the generated stubs: keep first)
+    uint32_t prev[kMaxFunctions];   // slots before a relink (no heap use: the heap is game state)
     int64_t generation;
     int32_t handle[kMaxChunks];
     uint8_t hashes[kMaxChunks][32];
-    uint32_t slot[kMaxFunctions];   // per function: table slot of its export
-    uint32_t prev[kMaxFunctions];   // slots before a relink (no heap use: the heap is game state)
-    uint32_t have_hashes;
+    uint8_t have_hash[kMaxChunks];
+    uint32_t linked;                // windows linked in this generation
 };
-Book book;
+}  // namespace
+// Address baked into generated code (gba_abi.def VAR g_vh_book); also the loader's own bookkeeping.
+extern "C" { Book g_vh_book; }
+namespace {
+Book& book = g_vh_book;
 
 [[noreturn]] void die(const char* msg) { vh_log(msg); abort(); }
 void die_fmt(const char* fmt, int a) { char line[160]; snprintf(line, sizeof line, fmt, a); vh_log(line); abort(); }
@@ -73,9 +78,18 @@ struct Reader {
     }
 };
 
-constexpr uint32_t kChunk = 256;  // SPEC 21.1: at most 256 exports per code_load
+#ifndef GBA_VH_WINDOW
+#define GBA_VH_WINDOW 256   // functions per code window (module); SPEC 21.1 allows at most 256 exports per vh_code_load
+#endif
+constexpr uint32_t kChunk = GBA_VH_WINDOW;
 
-void link_chunk(uint32_t chunk, bool allow_cached) {
+// Buffer the window bytes are mapped into (read-only by contract, left out of snapshots); sized for the
+// largest window. Only used when a window is not in the host's cache.
+uint8_t* map_buf = nullptr; uint32_t map_cap = 0;
+void window_path(uint32_t chunk, char* out, size_t n) { snprintf(out, n, "game/code_%03u.wasm", chunk); }
+
+// Returns 0 linked, 1 compile budget spent (retry next tick); aborts on any other error.
+int link_chunk(uint32_t chunk, bool allow_cached) {
     const uint32_t first = chunk * kChunk;
     const uint32_t n = static_cast<uint32_t>(g.names.size() - first < kChunk ? g.names.size() - first : kChunk);
     vh_code_export ex[kChunk];
@@ -84,15 +98,32 @@ void link_chunk(uint32_t chunk, bool allow_cached) {
         ex[i] = {s.data(), static_cast<uint32_t>(s.size()), ":", 1u, -1, 0u};
     }
     int32_t h = VH_CODE_NOT_CACHED;
-    if (allow_cached && book.have_hashes) h = vh_code_load_cached(book.hashes[chunk], ex, n);
-    if (h < 0) h = vh_code_load(g.wasm, g.wasm_len, ex, n);
+    if (allow_cached && book.have_hash[chunk]) h = vh_code_load_cached(book.hashes[chunk], ex, n);
     if (h < 0) {
-        char line[160]; snprintf(line, sizeof line, "gbarecomp/valhalla: vh_code_load failed (%d) for export window %u", h, chunk);
+        char path[48]; window_path(chunk, path, sizeof path);
+        const int32_t sz = vh_asset_size(path);
+        if (sz <= 0 || static_cast<uint32_t>(sz) > map_cap) die("gbarecomp/valhalla: code window missing or larger than the mapping buffer");
+        if (vh_asset_map_n(path, static_cast<uint32_t>(strlen(path)), map_buf, map_cap) != sz) die("gbarecomp/valhalla: cannot map a code window");
+        h = vh_code_load(map_buf, static_cast<uint32_t>(sz), ex, n);
+    }
+    if (h == VH_CODE_BUSY) return 1;
+    if (h < 0) {
+        char line[160]; snprintf(line, sizeof line, "gbarecomp/valhalla: vh_code_load failed (%d) for code window %u", h, chunk);
         die(line);
     }
     book.handle[chunk] = h;
-    if (vh_code_hash(h, book.hashes[chunk]) == 0) book.have_hashes = 1;
+    if (vh_code_hash(h, book.hashes[chunk]) == 0) book.have_hash[chunk] = 1;
     for (uint32_t i = 0; i < n; ++i) book.slot[first + i] = static_cast<uint32_t>(ex[i].slot);
+    return 0;
+}
+
+// Link windows until all are in or the host's per-call compile budget is spent. True when complete.
+bool link_pending(bool allow_cached) {
+    while (book.linked < g.chunks) {
+        if (link_chunk(book.linked, allow_cached) != 0) return false;
+        ++book.linked;
+    }
+    return true;
 }
 
 void apply_slots() {
@@ -123,6 +154,23 @@ void check_abi(Reader r) {
         }
         if (!found) die("gbarecomp/valhalla: code.wasm needs a runtime symbol this runtime lacks");
     }
+}
+
+void finish_link_impl() {
+    apply_slots(); g.dispatch_applied = true;
+    g.program.dispatch = g.dispatch.data(); g.program.dispatch_count = static_cast<uint32_t>(g.dispatch.size());
+    g.program.ram_templates = g.ram.data(); g.program.ram_template_count = static_cast<uint32_t>(g.ram.size());
+    g.program.ram_entries = g.ram_entries.data(); g.program.ram_entry_count = static_cast<uint32_t>(g.ram_entries.size());
+    g.program.image_dependencies = &g.deps;
+    g.program.mp2k_bindings = g.mp2k.data(); g.program.mp2k_binding_count = static_cast<uint32_t>(g.mp2k.size());
+    g.program.guest_instruction_accounting = g.accounting != 0;
+    runtime_select_native_program(&g.program);
+    vh_host_program_selected();
+    char line[160];
+    snprintf(line, sizeof line, "gbarecomp/valhalla: linked %u functions from %u code window(s), %u bytes, %u dispatch entries",
+             static_cast<unsigned>(g.names.size()), g.chunks, g.wasm_total, static_cast<unsigned>(g.dispatch.size()));
+    vh_log(line);
+    g.selected = true;
 }
 
 }  // namespace
@@ -192,39 +240,38 @@ void vh_program_load(void) {
     std::sort(g.symbols.begin(), g.symbols.end(), [](const GbaSymbol& a, const GbaSymbol& b) { return a.addr < b.addr; });
     gba_symbol_register_cart(g.symbols.data(), static_cast<unsigned>(g.symbols.size()));
 
-    // Code: map the module read-only (kept out of snapshots), then link every 256-export window.
-    const int32_t wasm_size = vh_asset_size("game/code.wasm");
-    if (wasm_size <= 0) die("no game/code.wasm in this rune");
-    void* mem = malloc(static_cast<size_t>(wasm_size));
-    if (vh_asset_map_n("game/code.wasm", 14, mem, static_cast<size_t>(wasm_size)) != wasm_size) die("cannot map game/code.wasm");
-    g.wasm = static_cast<const uint8_t*>(mem); g.wasm_len = static_cast<uint32_t>(wasm_size);
-    const uint32_t chunks = static_cast<uint32_t>((g.names.size() + kChunk - 1) / kChunk);
-    g.chunks = chunks;
+    // Code: one module per window of 256 functions (see the header comment).
+    g.accounting = accounting;
+    g.chunks = static_cast<uint32_t>((g.names.size() + kChunk - 1) / kChunk);
+    if (g.chunks > kMaxChunks) die("too many code windows");
+    for (uint32_t c = 0; c < g.chunks; ++c) {
+        char path[48]; window_path(c, path, sizeof path);
+        const int32_t sz = vh_asset_size(path);
+        if (sz <= 0) die("a code window is missing from this rune");
+        if (static_cast<uint32_t>(sz) > map_cap) map_cap = static_cast<uint32_t>(sz);
+        g.wasm_total += static_cast<uint32_t>(sz);
+    }
+    map_buf = static_cast<uint8_t*>(malloc(map_cap));
     for (uint32_t c = 0; c < kMaxChunks; ++c) book.handle[c] = -1;
-    book.generation = vh_code_generation();
-    for (uint32_t c = 0; c < chunks; ++c) link_chunk(c, false);
-    apply_slots();
-
-    g.program.dispatch = g.dispatch.data(); g.program.dispatch_count = static_cast<uint32_t>(g.dispatch.size());
-    g.program.ram_templates = g.ram.data(); g.program.ram_template_count = static_cast<uint32_t>(g.ram.size());
-    g.program.ram_entries = g.ram_entries.data(); g.program.ram_entry_count = static_cast<uint32_t>(g.ram_entries.size());
-    g.program.image_dependencies = &g.deps;
-    g.program.mp2k_bindings = g.mp2k.data(); g.program.mp2k_binding_count = static_cast<uint32_t>(g.mp2k.size());
-    g.program.guest_instruction_accounting = accounting != 0;
-    runtime_select_native_program(&g.program);
-    char line[160];
-    snprintf(line, sizeof line, "gbarecomp/valhalla: linked %u functions from a %d byte module in %u instance(s), %u dispatch entries",
-             static_cast<unsigned>(g.names.size()), wasm_size, chunks, static_cast<unsigned>(g.dispatch.size()));
-    vh_log(line);
+    book.generation = vh_code_generation(); book.linked = 0;
+    if (link_pending(false)) finish_link_impl();
+    else vh_log("gbarecomp/valhalla: compile budget spent during init; linking continues on the next ticks");
 }
 
-void vh_program_check(void) {
+bool vh_program_check(void) {
     const int64_t gen = vh_code_generation();
-    if (gen == book.generation) return;
-    // The host dropped every generated module (snapshot restore). Relink the same windows: lowest
-    // free slots first, so every function gets the slot it had; verify rather than assume.
-    memcpy(book.prev, book.slot, g.names.size() * sizeof(uint32_t));
-    book.generation = gen;
-    for (uint32_t c = 0; c < g.chunks; ++c) link_chunk(c, true);
-    if (memcmp(book.prev, book.slot, g.names.size() * sizeof(uint32_t)) != 0) { apply_slots(); vh_log("gbarecomp/valhalla: slots changed after relink; dispatch tables rewritten"); }
+    if (gen != book.generation) {
+        // The host dropped every generated module (snapshot restore). Relink the same windows: lowest
+        // free slots first, so every function gets the slot it had; verify rather than assume.
+        memcpy(book.prev, book.slot, g.names.size() * sizeof(uint32_t));
+        book.generation = gen; book.linked = 0; g.selected = false;
+    }
+    if (g.selected) return true;
+    const bool relink = book.have_hash[0] != 0;
+    if (!link_pending(relink)) return false;       // compile budget spent: finish on a later tick
+    if (g.dispatch_applied) {
+        if (memcmp(book.prev, book.slot, g.names.size() * sizeof(uint32_t)) != 0) { apply_slots(); vh_log("gbarecomp/valhalla: slots changed after relink; dispatch tables rewritten"); }
+        g.selected = true;
+    } else finish_link_impl();
+    return true;
 }

@@ -31,6 +31,9 @@ CXXFLAGS=(--target=wasm32-wasip1 -mtail-call $OPT -g0 -std=gnu++20 -fwasm-except
   -I"$ROOT/src/runtime" -I"$ROOT/src/recompile" -I"$HERE" -I"$VALHALLA_SDK")
 [ -n "$GEN" ] && CXXFLAGS+=(-I"$GEN")
 [ "$JIT" = 1 ] && CXXFLAGS+=(-DGBA_VALHALLA_JIT=1)
+[ -n "${VH_FORCE_INTERP:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_FORCE_INTERP=1)   # reference: interpreter only (generated code unused)
+[ -n "${VH_WINDOW:-}" ] && CXXFLAGS+=(-DGBA_VH_WINDOW=$VH_WINDOW)   # test: smaller windows exercise cross-window calls
+[ -n "${VH_TRACE:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_TRACE=1)   # debug: ring of recent function entries on a fatal dispatch miss
 
 SRC=(
   "$ARC"/profiles/armv4t_gba/{arm_decode,thumb_decode,arm_ir,interpreter}.cpp

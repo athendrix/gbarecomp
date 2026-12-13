@@ -7,10 +7,10 @@ author = "GBARecomp"
 
 [converter]
 entry = "converter.wasm"
-accepts = ["gba"]
+accepts = ["gba", "toml", "sav"]
 output = "rune"
-memory_mb = 1024
-budget_s = 600
-max_output_mb = 256
+memory_mb = 4096
+budget_s = 3600
+max_output_mb = 1024
 description = "Statically recompiles a GBA cartridge into a playable rune; the code is compiled by a bundled small C compiler."
 output_license = "PolyForm-Noncommercial-1.0.0"

@@ -27,6 +27,11 @@ typedef struct {
 int gbacc_compile(const gbacc_source* srcs, int nsrcs, const char* sym_addrs,
                   uint8_t** out, size_t* out_len, char* err, size_t errlen);
 
+/* Multi-module output: module m covers entries [first, first + per_module) of the function order. */
+typedef struct { uint8_t* wasm; size_t len; unsigned first, count, stubs; } gbacc_module;
+int gbacc_compile_split(const gbacc_source* srcs, int nsrcs, const char* sym_addrs, const char* const* fn_names, unsigned nfn,
+                        unsigned per_module, unsigned slot_addr, gbacc_module** mods, unsigned* nmods, char* err, size_t errlen);
+
 typedef struct {
     unsigned functions, imports, exports, body_bytes;
 } gbacc_stats;

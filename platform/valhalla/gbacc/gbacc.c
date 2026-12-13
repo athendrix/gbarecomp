@@ -81,7 +81,7 @@ static int wt(Type* t) { return is64(t) ? 0x7e : 0x7f; } /* wasm value type of a
 /* ------------------------------------------------------------------ identifiers and symbols */
 typedef struct Sym Sym;
 typedef struct Ident { struct Ident* next; char* name; unsigned hash; int len;
-    Sym* sym; struct { Type* t; } tag; Type* tagty; uint64_t addr; int has_addr; int label; int label_epoch; } Ident;
+    Sym* sym; struct { Type* t; } tag; Type* tagty; uint64_t addr; int has_addr; int label; int label_epoch; int gid1; } Ident;
 enum { S_LOCAL, S_GLOBAL, S_FUNC, S_TYPEDEF, S_CONST };
 struct Sym { int kind; Ident* id; Type* ty; Sym* shadow; int local; int fid; int is_static, defined, used;
     int64_t cval; struct Node* inline_body; int is_inline; };
@@ -838,7 +838,7 @@ static void gen_switch(Node* s) {
     int tmp = alloc_local(0x7f);
     gen_expr(s->a, 1); lset(tmp);
     int swc = g_depth; open_c(0x02, 0x40); /* $sw */
-    int segc[1 + 1024]; if (nseg > 1023) fatal("too many case labels in one switch");
+    int* segc = malloc((size_t)(nseg + 1) * sizeof(int));
     for (int i = nseg; i >= 1; i--) { segc[i] = g_depth; open_c(0x02, 0x40); }
     segc[0] = g_depth; open_c(0x02, 0x40);
     /* dispatch */
@@ -864,7 +864,7 @@ static void gen_switch(Node* s) {
         else gen_stmt(x); }
     g_ntargets--;
     end_c(); /* $sw */
-    free(cases); release_local(tmp, 0x7f);
+    free(cases); free(segc); release_local(tmp, 0x7f);
 }
 static void gen_stmt(Node* s) {
     switch (s->k) {
@@ -1010,6 +1010,7 @@ static int g_jb_active;
 void gbacc_abort(void) { if (g_err) fprintf(stderr, "gbacc: %s\n", g_err); exit(1); }
 #endif
 
+static unsigned g_slot_addr;
 static void write_module(Buf* out) {
     /* assign function indices: imports first (used, undefined), then definitions */
     int nimp = 0; int* index = calloc(g_nfuncsyms + 1, sizeof(int));
@@ -1055,6 +1056,69 @@ static void write_module(Buf* out) {
     free(index); free(defidx);
 }
 
+
+/* ------------------------------------------------------------------ split output (multi-module)
+ * A large cartridge does not fit one module (SPEC 21.6: a module is at most 4 MB and a code_load takes
+ * at most 256 exports), so the functions are cut into windows of `per_module` consecutive entries of the
+ * caller's function order. Each window becomes its own module that exports exactly its functions. A call
+ * to a function defined in another window goes through a small stub inside the module that does
+ * `return_call_indirect` on the table slot the runtime keeps at `slot_addr + 4 * function_index`
+ * (filled in by the loader after each vh_code_load). */
+static void write_part(Buf* out, unsigned part, unsigned per, size_t* total_body, unsigned* nown_out, unsigned* nstub_out) {
+    int nimp = 0; int* index = calloc(g_nfuncsyms + 1, sizeof(int));
+    for (int i = 0; i < g_nfuncsyms; i++) if (!g_funcsyms[i]->defined) index[i] = nimp++;
+    int* defidx = calloc(g_nfuncsyms + 1, sizeof(int)); for (int i = 0; i < g_nfuncsyms; i++) defidx[i] = -1;
+    for (int d = 0; d < g_ndefs; d++) { Sym* sy = g_defs[d].sym; if (sy->fid) defidx[sy->fid - 1] = d; }
+    int* own = malloc((g_ndefs + 1) * sizeof(int)); int nown = 0;
+    unsigned lo = part * per, hi = lo + per;
+    for (int d = 0; d < g_ndefs; d++) { int g1 = g_defs[d].sym->id->gid1; /* statics (the prelude's inline helpers) are copied into every module */
+        if (g_defs[d].sym->is_static || (g1 && (unsigned)(g1 - 1) >= lo && (unsigned)(g1 - 1) < hi)) own[nown++] = d; }
+    int* ownpos = malloc((g_ndefs + 1) * sizeof(int)); for (int d = 0; d < g_ndefs; d++) ownpos[d] = -1;
+    for (int k = 0; k < nown; k++) ownpos[own[k]] = k;
+    for (int i = 0; i < g_nfuncsyms; i++) if (g_funcsyms[i]->defined) { int d = defidx[i]; index[i] = d >= 0 && ownpos[d] >= 0 ? nimp + ownpos[d] : -1; }
+    /* stubs for the callees outside this window, in first-use order */
+    int* stubsym = malloc((g_nfuncsyms + 1) * sizeof(int)); int nstub = 0;
+    for (int k = 0; k < nown; k++) { FuncDef* fd = &g_defs[own[k]]; size_t* pp = (size_t*)fd->patches.p;
+        for (size_t i = 0; i < fd->patches.n / sizeof(size_t); i++) { uint8_t* at = fd->body.p + pp[i]; uint32_t id = 0; for (int q = 4; q >= 0; q--) id = (id << 7) | (at[q] & 0x7f);
+            if (index[id] == -1) { index[id] = nimp + nown + nstub; stubsym[nstub++] = (int)id; } } }
+    static const uint8_t hdr[8] = {0, 'a', 's', 'm', 1, 0, 0, 0}; bwrite(out, hdr, 8);
+    Buf sec;
+    for (int k = 0; k < nown; k++) functype_index(g_defs[own[k]].sym->ty);
+    for (int i = 0; i < g_nfuncsyms; i++) functype_index(g_funcsyms[i]->ty);
+    memset(&sec, 0, sizeof sec); uleb(&sec, g_nftypes);
+    for (int i = 0; i < g_nftypes; i++) { const char* kk = g_ftypes[i]; bput(&sec, 0x60); int c = (int)(strchr(kk, ':') - kk); uleb(&sec, c);
+        for (int j = 0; j < c; j++) bput(&sec, kk[j] == 'I' ? 0x7e : 0x7f);
+        char r = kk[c + 1]; if (r == 'v') uleb(&sec, 0); else { uleb(&sec, 1); bput(&sec, r == 'I' ? 0x7e : 0x7f); } }
+    bput(out, 1); uleb(out, sec.n); bwrite(out, sec.p, sec.n); free(sec.p);
+    memset(&sec, 0, sizeof sec); uleb(&sec, nimp + 2);
+    uleb(&sec, 3); bwrite(&sec, "env", 3); uleb(&sec, 6); bwrite(&sec, "memory", 6); bput(&sec, 2); bput(&sec, 0); uleb(&sec, 0);
+    uleb(&sec, 3); bwrite(&sec, "env", 3); uleb(&sec, 5); bwrite(&sec, "table", 5); bput(&sec, 1); bput(&sec, 0x70); bput(&sec, 0); uleb(&sec, 0);
+    for (int i = 0; i < g_nfuncsyms; i++) if (!g_funcsyms[i]->defined) { Sym* sy = g_funcsyms[i]; char nm[300]; int n = snprintf(nm, sizeof nm, "jit_%s", sy->id->name);
+        uleb(&sec, 3); bwrite(&sec, "env", 3); uleb(&sec, n); bwrite(&sec, nm, n); bput(&sec, 0); uleb(&sec, functype_index(sy->ty)); }
+    bput(out, 2); uleb(out, sec.n); bwrite(out, sec.p, sec.n); free(sec.p);
+    memset(&sec, 0, sizeof sec); uleb(&sec, nown + nstub);
+    for (int k = 0; k < nown; k++) uleb(&sec, functype_index(g_defs[own[k]].sym->ty));
+    for (int k = 0; k < nstub; k++) uleb(&sec, functype_index(g_funcsyms[stubsym[k]]->ty));
+    bput(out, 3); uleb(out, sec.n); bwrite(out, sec.p, sec.n); free(sec.p);
+    memset(&sec, 0, sizeof sec); int nexp = 0; for (int k = 0; k < nown; k++) if (!g_defs[own[k]].sym->is_static) nexp++;
+    uleb(&sec, nexp);
+    for (int k = 0; k < nown; k++) if (!g_defs[own[k]].sym->is_static) { Ident* id = g_defs[own[k]].sym->id; uleb(&sec, id->len); bwrite(&sec, id->name, id->len); bput(&sec, 0); uleb(&sec, nimp + k); }
+    bput(out, 7); uleb(out, sec.n); bwrite(out, sec.p, sec.n); free(sec.p);
+    memset(&sec, 0, sizeof sec); uleb(&sec, nown + nstub); size_t total = 0;
+    for (int k = 0; k < nown; k++) { FuncDef* fd = &g_defs[own[k]];
+        Buf cp = {0}; bwrite(&cp, fd->body.p, fd->body.n);
+        size_t* pp = (size_t*)fd->patches.p;
+        for (size_t i = 0; i < fd->patches.n / sizeof(size_t); i++) { uint8_t* at = cp.p + pp[i]; uint32_t id = 0; for (int q = 4; q >= 0; q--) id = (id << 7) | (at[q] & 0x7f); patch5(at, index[id]); }
+        uleb(&sec, cp.n); bwrite(&sec, cp.p, cp.n); total += cp.n; free(cp.p); }
+    for (int k = 0; k < nstub; k++) { Sym* cs = g_funcsyms[stubsym[k]]; int g1 = cs->id->gid1;
+        Buf b = {0}; bput(&b, 0); bput(&b, 0x41); sleb(&b, (int32_t)(g_slot_addr + 4u * (unsigned)(g1 - 1))); bput(&b, 0x28); bput(&b, 2); bput(&b, 0);
+        bput(&b, 0x13); uleb(&b, functype_index(cs->ty)); bput(&b, 0); bput(&b, 0x0b);
+        uleb(&sec, b.n); bwrite(&sec, b.p, b.n); total += b.n; free(b.p); }
+    bput(out, 10); uleb(out, sec.n); bwrite(out, sec.p, sec.n); free(sec.p);
+    *total_body = total; *nown_out = nown; *nstub_out = nstub;
+    free(index); free(defidx); free(own); free(ownpos); free(stubsym);
+}
+
 int gbacc_compile(const gbacc_source* srcs, int nsrcs, const char* sym_addrs, uint8_t** out, size_t* out_len, char* err, size_t errlen) {
     g_err = err; g_errlen = errlen; if (err && errlen) err[0] = 0;
     g_srcs = srcs; g_nsrc = nsrcs; g_si = 0; g_nla = 0; g_atbol = 1; g_scope = 0;
@@ -1068,4 +1132,31 @@ int gbacc_compile(const gbacc_source* srcs, int nsrcs, const char* sym_addrs, ui
     parse_toplevel();
     Buf o = {0}; write_module(&o);
     g_jb_active = 0; *out = o.p; *out_len = o.n; return 0;
+}
+
+/* Split compile: see write_part. fn_names[i] is the name of function i of the caller's table (its slot is
+ * slot_addr + 4 * i); every defined function must be listed. */
+int gbacc_compile_split(const gbacc_source* srcs, int nsrcs, const char* sym_addrs, const char* const* fn_names, unsigned nfn,
+                        unsigned per_module, unsigned slot_addr, gbacc_module** mods_out, unsigned* nmods_out, char* err, size_t errlen) {
+    g_err = err; g_errlen = errlen; if (err && errlen) err[0] = 0;
+    g_srcs = srcs; g_nsrc = nsrcs; g_si = 0; g_nla = 0; g_atbol = 1; g_scope = 0;
+    memset(idtab, 0, sizeof idtab); g_ndefs = 0; g_nfuncsyms = 0; g_nftypes = 0; g_label_epoch = 0;
+    if (nsrcs <= 0 || per_module == 0) return 1;
+    g_jb_active = 1; g_slot_addr = slot_addr;
+#ifndef GBACC_NO_SJLJ
+    if (setjmp(g_jb)) { g_jb_active = 0; return 1; }
+#endif
+    src_open(); add_builtin_types(); parse_addrs(sym_addrs);
+    for (unsigned i = 0; i < nfn; i++) intern(fn_names[i], (int)strlen(fn_names[i]))->gid1 = (int)i + 1;
+    parse_toplevel();
+    for (int d = 0; d < g_ndefs; d++) if (!g_defs[d].sym->id->gid1 && !g_defs[d].sym->is_static) { g_curline = 0; fatal("function '%s' is not in the function order", g_defs[d].sym->id->name); }
+    unsigned nmods = (nfn + per_module - 1) / per_module;
+    gbacc_module* mods = calloc(nmods ? nmods : 1, sizeof *mods);
+    unsigned fns = 0, imps = 0, exps = 0; size_t body = 0;
+    for (unsigned m = 0; m < nmods; m++) {
+        Buf o = {0}; size_t tb = 0; unsigned nown = 0, nstub = 0; write_part(&o, m, per_module, &tb, &nown, &nstub);
+        mods[m].wasm = o.p; mods[m].len = o.n; mods[m].first = m * per_module; mods[m].count = nown; mods[m].stubs = nstub;
+        fns += nown; body += tb; exps += nown; }
+    gbacc_last_stats = (gbacc_stats){ fns, 0, exps, (unsigned)body };
+    g_jb_active = 0; *mods_out = mods; *nmods_out = nmods; return 0;
 }

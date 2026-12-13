@@ -652,6 +652,9 @@ int dispatch_native(uint32_t swi) {
         do_soft_reset();
         return 1;
     }
+    // Halt, IntrWait and VBlankIntrWait are firmware services (bios_interrupt_hle.cpp): decline them here so
+    // the SWI falls through to the vector, where the firmware hook runs them on a BIOS-free bus too.
+    if (swi == SWI_HALT || swi == SWI_INTR_WAIT || swi == SWI_VBLANK_INTR_WAIT) return 0;
     if (swi == SWI_REGISTER_RAM_RESET) do_register_ram_reset();
     else if (!dispatch(swi)) {
         // Never execute image-backed firmware against protected/open-bus data.
