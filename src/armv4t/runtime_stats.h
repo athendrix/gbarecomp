@@ -38,7 +38,9 @@ struct GbaStageCounters {
 extern "C" GbaStageCounters g_gba_stage;
 
 inline uint64_t gba_stage_clock() {
-#if defined(GBARECOMP_STAGE_CLOCK_TSC)
+#if defined(GBARECOMP_VALHALLA) && !defined(GBARECOMP_STAGE_CLOCK_FORCE)
+    return 0;  // a WASI clock call per scanline/device tick costs more than it measures; counters stay (as zero)
+#elif defined(GBARECOMP_STAGE_CLOCK_TSC)
     return __rdtsc();
 #else
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
