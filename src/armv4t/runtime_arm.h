@@ -289,6 +289,27 @@ void runtime_dispatch_tail(void);                // runtime_dispatch(g_runtime_t
 void runtime_dispatch_with_exchange_tail(void);  // runtime_dispatch_with_exchange(g_runtime_tail_arg)
 void runtime_swi_tail(void);                     // runtime_swi(g_runtime_tail_arg)
 
+#if defined(GBARECOMP_VALHALLA)
+// Plain-C emission (gba_recompile --lang c) names its memory/flag helpers gba_*: gbacc's prelude defines them inline;
+// a build that compiles that C against this header gets the real runtime functions.
+#  define gba_ram_match_m runtime_native_ram_instruction_matches_masked
+#  define gba_ram_match runtime_native_ram_instruction_matches
+#  define gba_rd32 bus_read_u32
+#  define gba_rd16 bus_read_u16
+#  define gba_rd8 bus_read_u8
+#  define gba_wr32 bus_write_u32
+#  define gba_wr16 bus_write_u16
+#  define gba_wr8 bus_write_u8
+#  define gba_mem_cycles runtime_mem_cycles
+#  define gba_cond arm_cond_passes
+#  define gba_nz arm_set_nz
+#  define gba_nzc_logic arm_set_nzc_logic
+#  define gba_nzcv_add arm_set_nzcv_add
+#  define gba_nzcv_sub arm_set_nzcv_sub
+#  define gba_nzcv_adc arm_set_nzcv_adc
+#  define gba_nzcv_sbc arm_set_nzcv_sbc
+#endif
+
 #if defined(__EMSCRIPTEN__) || defined(GBARECOMP_VALHALLA)  // wasm: loops are tail-dispatch chains, so they need -mtail-call
 #  if !defined(__wasm_tail_call__)
 #    error "gbarecomp: generated code needs guaranteed tail calls; compile and link with -mtail-call"

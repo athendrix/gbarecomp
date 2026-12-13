@@ -18,3 +18,6 @@ typedef struct RuntimeWaitTable {
     uint32_t prefetch;
     uint32_t last_prefetched_pc;
 } RuntimeWaitTable;
+typedef struct VhFastMem {   /* published by the runtime (valhalla_host.cpp): guest-visible RAM/ROM bases, see gba_rd32 */
+    uint32_t iwram, ewram, rom, rom_size, ok;
+} VhFastMem;

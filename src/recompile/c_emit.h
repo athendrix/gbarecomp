@@ -21,6 +21,9 @@ struct CEmitOptions {
     // Strings passed to runtime_unimplemented_op are replaced by indices into this table
     // (generated modules cannot carry data); the table is shipped in the program blob.
     std::vector<std::string>* op_names = nullptr;
+    // Drop per-instruction guards that only matter to instruction-granular observers (see lean_c_body in c_emit.cpp).
+    bool lean = true;
+    bool keep_trace = false;   // keep `if (runtime_trace_enabled()) runtime_trace_event(...)` on memory writes
 };
 
 // Rewrite one emitted function body (the text between the braces) for C.

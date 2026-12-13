@@ -17,6 +17,20 @@ constexpr Constant kConstants[] = {
     {"RUNTIME_TRACE_CALL", "7u"}, {"RUNTIME_TRACE_MEM_READ", "8u"},
 };
 
+// Runtime C ABI calls that plain-C output reaches through prelude inline helpers instead (memory fast paths,
+// flag setters, condition tests, data-access cycle counts): same semantics, no call out of the module.
+// runtime_arm.h maps these names back to the real functions for builds that compile this C directly.
+constexpr Constant kInlineHelpers[] = {
+    {"bus_read_u32", "gba_rd32"}, {"bus_read_u16", "gba_rd16"}, {"bus_read_u8", "gba_rd8"},
+    {"bus_write_u32", "gba_wr32"}, {"bus_write_u16", "gba_wr16"}, {"bus_write_u8", "gba_wr8"},
+    {"runtime_mem_cycles", "gba_mem_cycles"}, {"arm_cond_passes", "gba_cond"},
+    {"arm_set_nz", "gba_nz"}, {"arm_set_nzc_logic", "gba_nzc_logic"},
+    {"arm_set_nzcv_add", "gba_nzcv_add"}, {"arm_set_nzcv_sub", "gba_nzcv_sub"},
+    {"arm_set_nzcv_adc", "gba_nzcv_adc"}, {"arm_set_nzcv_sbc", "gba_nzcv_sbc"},
+    {"runtime_native_ram_instruction_matches_masked", "gba_ram_match_m"},
+    {"runtime_native_ram_instruction_matches", "gba_ram_match"},
+};
+
 bool is_ident_char(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9'); }
 
 // Index just past the ')' matching the '(' at `open`.
@@ -52,6 +66,53 @@ std::string strip_cxx_blocks(const std::string& in) {
     return out;
 }
 
+
+// Plain-C output is run by hosts without per-instruction observers (no instruction trace, no break PCs, no session
+// mode), so two per-instruction guards of the exact emission are redundant there and only get in the way of the
+// compiler (a call on a cold path ends the basic block and defeats load/store forwarding between instructions):
+//   * `if (g_runtime_slow_path) {...block boundary...}` of a non-leader instruction: the flag can only be raised by
+//     a device store (bus_write_*), a CPSR write or another runtime call, so it is kept only when the preceding
+//     instructions since the last boundary contain such a call or a jump target (a label) intervenes;
+//   * `if (runtime_trace_enabled()) runtime_trace_event(...)` (debug trace of memory writes), unless keep_trace.
+bool is_benign_runtime_call(const std::string& id) {
+    static const char* const ok[] = {"runtime_trace_enabled", "runtime_trace_event", "runtime_prefetch_adjust",
+        "runtime_refill_cycles", "runtime_mul_cycles", "runtime_mrs_cpsr", "runtime_mrs_spsr", "runtime_read_user_reg",
+        "runtime_native_ram_instruction_matches", "runtime_native_ram_instruction_matches_masked", "runtime_native_arm_immediate"};
+    for (const char* o : ok) if (id == o) return true;
+    return false;
+}
+
+std::string lean_c_body(const std::string& in, bool keep_trace) {
+    std::string out; out.reserve(in.size());
+    bool dirty = true;   // a call that can raise g_runtime_slow_path happened since the last boundary
+    size_t pos = 0;
+    while (pos < in.size()) {
+        size_t eol = in.find('\n', pos);
+        if (eol == std::string::npos) eol = in.size() - 1;
+        const std::string line = in.substr(pos, eol - pos + 1);
+        pos = eol + 1;
+        const size_t a = line.find_first_not_of(' ');
+        const bool is_label = a == 0 && line.compare(0, 2, "L_") == 0;
+        if (!keep_trace && line.compare(a == std::string::npos ? 0 : a, 31, "if (runtime_trace_enabled()) ru") == 0) continue;
+        if (a != std::string::npos && line.compare(a, 30, "if (g_runtime_slow_path) { con") == 0) {
+            if (!dirty) continue;      // nothing since the last boundary could have raised the flag
+            dirty = false; out += line; continue;
+        }
+        if (is_label) dirty = true;    // reachable from elsewhere: the flag state is unknown
+        if (a != std::string::npos && line.compare(a, 26, "{ const uint32_t _p = _blk") == 0) { dirty = false; out += line; continue; }
+        // calls in this line that can raise the flag
+        if (line.find("gba_wr") != std::string::npos || line.find("bus_write") != std::string::npos) dirty = true;
+        for (size_t i = 0; i + 8 < line.size(); ) {
+            if (line.compare(i, 8, "runtime_") == 0 && (i == 0 || !is_ident_char(line[i - 1]))) {
+                size_t j = i; while (j < line.size() && is_ident_char(line[j])) ++j;
+                if (!is_benign_runtime_call(line.substr(i, j - i))) dirty = true;
+                i = j;
+            } else ++i;
+        }
+        out += line;
+    }
+    return out;
+}
 }  // namespace
 
 const char* c_function_return_type(TailStyle t) { return t == TailStyle::Trampoline ? "gba_fn" : "void"; }
@@ -98,11 +159,13 @@ std::string expand_function_body_for_c(const std::string& body, const CEmitOptio
             if (id == "runtime_unimplemented_op") { out += "runtime_unimplemented_op_id"; i = j; continue; }
             bool replaced = false;
             for (const auto& k : kConstants) if (id == k.name) { out += k.value; replaced = true; break; }
+            if (!replaced) for (const auto& k : kInlineHelpers) if (id == k.name) { out += k.value; replaced = true; break; }
             if (replaced) { i = j; continue; }
             out += id; i = j; continue;
         }
         out += c; ++i;
     }
+    if (!tramp && opt.lean) out = lean_c_body(out, opt.keep_trace);
     if (tramp) {  // trampoline: plain `return;` hands control back to the driver loop
         std::string r; r.reserve(out.size());
         for (size_t i = 0; i < out.size();) {

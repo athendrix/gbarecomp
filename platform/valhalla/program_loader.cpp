@@ -19,6 +19,7 @@
 #include "runtime_arm.h"
 #include "symbol_lookup.h"
 #include "valhalla.h"
+#include "vh_fast_mem.h"
 
 // The shared runtime carries no cartridge: these satisfy the references of runtime_arm.cpp.
 extern "C" const DispatchEntry kDispatchTable[] = {{0u, 0u, 0u, nullptr}};

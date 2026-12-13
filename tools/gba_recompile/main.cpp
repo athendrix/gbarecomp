@@ -118,6 +118,9 @@ struct Cli {
     // --program-blob: also write <out>/program.bin, the dispatch/RAM-template/MP2K tables as data
     // for a runtime that loads generated code at run time (platform/valhalla).
     bool program_blob = false;
+    // --lang c only: --c-exact keeps every per-instruction guard (see c_emit.h lean), --c-keep-trace the memory trace calls.
+    bool c_lean = true;
+    bool c_keep_trace = false;
 };
 
 void print_usage() {
@@ -129,7 +132,7 @@ void print_usage() {
         "              [--output-prefix IDENTIFIER_PREFIX]\n"
         "              [--rom-ips IPS --rom-ips-sha1 HASH --overlay-sha1 HASH]\n"
         "              [--native-regions] [--exact-cpu-timing]\n"
-        "              [--lang c|c++] [--tail musttail|trampoline] [--program-blob]\n"
+        "              [--lang c|c++] [--tail musttail|trampoline] [--program-blob] [--c-exact] [--c-keep-trace]\n"
         "\n"
         "  Cart-recompile mode. Discovers functions reachable from\n"
         "  --entry + --symbols seeds and writes two or more deterministic\n"
@@ -223,6 +226,8 @@ Cli parse_cli(int argc, char** argv) {
             c.tail_style = std::strcmp(v, "trampoline") == 0 ? gbarecomp::TailStyle::Trampoline : gbarecomp::TailStyle::Musttail;
         }
         else if (a == "--program-blob") c.program_blob = true;
+        else if (a == "--c-exact") c.c_lean = false;
+        else if (a == "--c-keep-trace") c.c_keep_trace = true;
         else if (a == "--symbol-map")    c.emit_symbol_map = true;
         else if (a == "--codegen-shards") {
             const char* v = next();
@@ -2024,6 +2029,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> c_op_names;
     gbarecomp::CEmitOptions c_options;
     c_options.tail = cli.tail_style; c_options.op_names = &c_op_names;
+    c_options.lean = cli.c_lean; c_options.keep_trace = cli.c_keep_trace;
     const bool c_out = cli.c_mode && !cli.bios_mode;
     write_body(cli.out_dir, emit_funcs, ram_templates, rom.data(), rom.size(), effective_rom_base,
                names, codegen_shards,

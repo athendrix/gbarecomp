@@ -18,6 +18,7 @@
 #include "runtime_arm.h"
 #include "runtime_bus_bridge.h"
 #include "self_heal.h"
+#include "vh_fast_mem.h"
 #include "../gba/sha1.h"
 #include "valhalla.h"
 #ifdef GBA_VALHALLA_JIT
@@ -25,6 +26,7 @@
 #endif
 
 void vh_host_program_selected();
+extern "C" { VhFastMem g_vh_fast; }
 namespace {
 constexpr int W = 240, H = 160, OUT_RATE = 48000, OUT_PER_TICK = OUT_RATE / 60;
 
@@ -117,6 +119,18 @@ void ring_dump() {
     runtime_trace_dump_recent(40);
 }
 #endif
+
+// Linear-memory addresses of the RAM/ROM images and whether plain loads/stores are equivalent to the bus
+// (no read overrides, write observer or Matrix aperture). Cheap; refreshed every tick (state restores keep addresses).
+void publish_fast_mem() {
+    auto& bus = g_m->bus;
+    g_vh_fast.iwram = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(bus.iwram_ptr()));
+    g_vh_fast.ewram = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(bus.ewram_ptr()));
+    g_vh_fast.rom = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_m->rom_data));
+    g_vh_fast.rom_size = static_cast<uint32_t>(g_m->rom_size);
+    g_vh_fast.ok = (!g_runtime_bus_read_override && !gba::g_rom_read16_override && !gba::g_rom_read32_override &&
+                    !bus.has_write_observer() && !bus.matrix().active() && g_m->rom_data) ? 1u : 0u;
+}
 
 }  // namespace
 // Called once the cartridge's dispatch tables are selected (immediately in a static build, after the last code
@@ -254,6 +268,7 @@ VH_EXPORT(valhalla_update) void valhalla_update(void) {
 #ifdef GBA_VALHALLA_JIT
     if (!vh_program_check()) return;  // relink generated code the host dropped (snapshot restore, SPEC 21.4)
 #endif
+    publish_fast_mem();
     vh_pad pad; vh_input(0, &pad);
     g_m->bus.io().set_keyinput(keyinput_from_pad(pad));
     if (!step_frame()) { vh_log("frame did not complete"); abort(); }
