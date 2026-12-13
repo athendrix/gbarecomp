@@ -55,6 +55,7 @@ typedef struct GbaGpuRec {
   uint32_t nundo;      /* undo blocks used */
   uint32_t stat_hybrid;  /* frames that went hybrid (statistics) */
   uint32_t stat_changes; /* mid-frame VRAM change lines seen (statistics) */
+  uint32_t stat_dirty_lines, stat_blocks; /* lines with pending VRAM writes / 32-byte blocks compared (statistics) */
   GbaGpuLine lines[GBAGPU_LINES];
   uint8_t pal[GBAGPU_LINES][1024];
   uint8_t oam[GBAGPU_LINES][1024];

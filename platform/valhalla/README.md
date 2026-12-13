@@ -117,3 +117,29 @@ IWRAM/EWRAM/ROM bases; `g_vh_fast.ok` is 0 whenever bus hooks are installed, whi
 Emitter switches: `--c-exact` keeps every per-instruction guard of the exact emission (block-boundary checks on non-leader
 instructions); `--c-keep-trace` keeps the memory-write trace calls. The default drops both because the Valhalla host has no
 per-instruction observers.
+
+## GPU tier (`VH_GPU=1`): record in update, compose in render
+
+`VH_GPU=1 build.sh GEN OUT` builds a variant whose PPU no longer composes pixels during `valhalla_update`.
+Pack it with `manifest_gpu.toml` (`graphics = "webgpu-compat"`); the default build and manifest are unchanged
+CPU (fb2d) builds. `tests/valhalla/gpu_verify.sh WORKDIR` builds and checks both on the CC0 homebrews.
+
+- **Record** (`gba_gpu_capture.cpp`, `gba_gpu_rec.h`; hooks `GbaPpu::LineSink`, `GBARECOMP_VRAM_DIRTY`): per
+  scanline a 128-byte record (IO 0x00-0x5F, DISPCNT, and the *per-line latched* BG2/BG3 affine start
+  coordinates as full int32), plus palette/OAM 1 KB snapshots stored only when they differ from the previous
+  line (at most 160 each), and VRAM versions. VRAM is shadowed (96 KB); the bus keeps a 32-byte-block dirty
+  bitmap, and a mid-frame change logs the old block contents as undo entries and bumps a version counter, so
+  render can reconstruct VRAM as of any line. Limits: 8 VRAM versions and 2048 changed blocks per frame; a frame
+  exceeding them is "hybrid": lines already recorded go through the GPU, the rest are composed by the CPU
+  compositor and uploaded as RGB rows. So output is always exact. The record is scratch (zeroed in
+  snapshots, never read by guest code), so state hashes, rollback and replay are unaffected.
+- **Render** (`gba_gpu_present.c`, WGSL, webgpu.h only, WebGL2/GLES3.0 limits: vertex+fragment, a 16-byte
+  uniform, integer textures via `textureLoad`, no compute/storage): pass 1 builds per-line sprite lists, pass 2
+  is a fragment shader per pixel (text/affine BG, modes 0-5, sprites incl. affine/semi-transparent/OBJ window,
+  windows, blend/brighten/darken). Only changed 1 KB VRAM rows are uploaded.
+- **Exactness**: mirrors the CPU fast compositor including its quirks. Mosaic is not implemented by the CPU
+  renderer, so it is not by the GPU path either (same output). `VH_GPU=verify` also composes on the CPU and
+  accumulates |GPU-CPU| over all frames; the last frame is all black iff every rendered frame was identical.
+- `VH_NOCAP=1` (measurement only) skips recording and composing, giving the update-cost floor.
+- Valhalla has no GPU->fb2d fallback within one ROM (a GPU-tier ROM fails to instantiate without an adapter), so
+  ship the fb2d build as the fallback ROM.

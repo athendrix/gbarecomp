@@ -46,6 +46,7 @@ struct Capture final : gba::GbaPpu::LineSink {
     bool publish_vram(uint32_t y, const uint8_t* vram) {
         if (!bus->vram_dirty_any()) return true;
         const uint64_t* bits = bus->vram_dirty_bits();
+        g_rec.stat_dirty_lines++;
         static uint16_t chg[GBAGPU_MAX_UNDO + 1];
         uint32_t n = 0;
         bool overflow = false;
@@ -54,6 +55,7 @@ struct Capture final : gba::GbaPpu::LineSink {
             while (b) {
                 const unsigned bit = __builtin_ctzll(b); b &= b - 1;
                 const uint32_t blk = uint32_t(wi * 64 + bit);
+                g_rec.stat_blocks++;
                 if (same_bytes(vram + blk * 32, g_rec.vram + blk * 32, 32)) continue;
                 if (n >= GBAGPU_MAX_UNDO) { overflow = true; break; }
                 chg[n++] = uint16_t(blk);
@@ -86,6 +88,9 @@ struct Capture final : gba::GbaPpu::LineSink {
 
     bool line(uint32_t y, uint16_t dispcnt, const uint8_t* io, const uint8_t* vram,
               const uint8_t* oam, const uint8_t* pal) override {
+#ifdef GBAGPU_NOCAPTURE   // measurement only: skip recording AND composing (update-cost floor)
+        return true;
+#endif
         if (y == 0) begin_frame();
         if (!recording) return false;   // frame already left the GPU path: CPU composes this line
         if (!publish_vram(y, vram)) { recording = false; return false; }

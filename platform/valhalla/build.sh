@@ -41,6 +41,7 @@ VH_ABI_BASE=$(sed -n 's/^#define VH_ABI_BASE  *\(0x[0-9a-fA-F]*\)u.*/\1/p' "$HER
 # VH_GPU=1 builds that variant (declare graphics = "webgpu-compat" in its manifest); VH_GPU=verify also composes on the CPU
 # and shows where the GPU output ever differed (all black = identical).
 [ -n "${VH_GPU:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_GPU=1 -DGBARECOMP_VRAM_DIRTY=1)
+[ -n "${VH_NOCAP:-}" ] && CXXFLAGS+=(-DGBAGPU_NOCAPTURE=1)
 [ "${VH_GPU:-}" = verify ] && CXXFLAGS+=(-DGBA_VALHALLA_GPU_VERIFY=1)
 [ -n "${VH_TRACE:-}" ] && CXXFLAGS+=(-DGBA_VALHALLA_TRACE=1)   # debug: ring of recent function entries on a fatal dispatch miss
 
@@ -53,7 +54,7 @@ SRC=(
 )
 if [ "$JIT" = 1 ]; then SRC=("$HERE"/vh_abi.cpp "${SRC[@]}" "$HERE"/program_loader.cpp "$HERE"/jit_exports.cpp "$HERE"/abi_check.cpp)
 else SRC+=("$GEN"/*.cpp); fi
-CSRC=(); [ -n "$GEN" ] && CSRC=("$GEN"/*.c)
+CSRC=(); if [ -n "$GEN" ]; then shopt -s nullglob; CSRC=("$GEN"/*.c); shopt -u nullglob; fi
 [ -n "${VH_GPU:-}" ] && SRC+=("$HERE"/gba_gpu_capture.cpp) && CSRC+=("$HERE"/gba_gpu_present.c "$VALHALLA_SDK"/valhalla_webgpu.c)
 objname() { echo "$OUT/obj/$(echo "$1" | md5sum | cut -c1-8)_$(basename "$1" | sed "s/\\.[a-z]*$//").o"; }
 compile() { local o; o="$(objname "$1")"

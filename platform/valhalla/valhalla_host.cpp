@@ -303,8 +303,8 @@ VH_EXPORT(valhalla_update) void valhalla_update(void) {
         vh_log(line);
 #ifdef GBA_VALHALLA_GPU
         const GbaGpuRec* r = gbagpu_capture_rec();
-        snprintf(line, sizeof line, "gbarecomp/valhalla: GPU path: %u frames recorded, %u left the GPU path part-way (CPU tail), %u mid-frame VRAM change lines",
-                 r->frame, r->stat_hybrid, r->stat_changes);
+        snprintf(line, sizeof line, "gbarecomp/valhalla: GPU path: %u frames recorded, %u left the GPU path part-way (CPU tail), %u mid-frame VRAM change lines; %u lines had pending VRAM writes, %u blocks compared",
+                 r->frame, r->stat_hybrid, r->stat_changes, r->stat_dirty_lines, r->stat_blocks);
         vh_log(line);
 #endif
     }

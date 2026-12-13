@@ -1,0 +1,24 @@
+# GPU-tier variant of manifest.toml (build.sh with VH_GPU=1 or VH_GPU=verify).
+[rom]
+id = "org.example.gbarecomp.pattern"
+name = "GBA pattern (gbarecomp, GPU)"
+version = "0.1.0"
+abi = "0.1"
+
+[requirements]
+memory_max_mb = 32
+graphics = "webgpu-compat"
+inputs = ["gamepad"]
+tick_hz = 60
+
+[requirements.webgpu]
+memory_mb = 64
+max_objects = 256
+
+[display]
+logical_size = [240, 160]
+scaling = "integer"
+
+[features]
+rollback = true
+max_players = 1
