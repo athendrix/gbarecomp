@@ -1,0 +1,16 @@
+[rom]
+id = "org.gbarecomp.converter.gba"
+name = "GBARecomp converter"
+version = "0.1.0"
+abi = "0.1"
+author = "GBARecomp"
+
+[converter]
+entry = "converter.wasm"
+accepts = ["gba"]
+output = "rune"
+memory_mb = 1024
+budget_s = 600
+max_output_mb = 256
+description = "Statically recompiles a GBA cartridge into a playable rune; the code is compiled by a bundled small C compiler."
+output_license = "PolyForm-Noncommercial-1.0.0"

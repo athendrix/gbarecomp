@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef GBACC_NO_SJLJ
 #include <setjmp.h>
+#endif
 
 gbacc_stats gbacc_last_stats;
 
@@ -998,8 +1000,15 @@ static void add_builtin_types(void) {
     Sym* f = new_sym(S_CONST, intern("false", 5), &ty_int); f->cval = 0; bind(f);
 }
 
+#ifndef GBACC_NO_SJLJ
 static jmp_buf g_jb; static int g_jb_active;
 void gbacc_abort(void) { if (g_jb_active) longjmp(g_jb, 1); exit(1); }
+#else
+/* wasm32-wasip1 has no setjmp without exception handling: a compile error ends the process
+ * (the converter exits non-zero; the diagnostic has already been printed by fatal()). */
+static int g_jb_active;
+void gbacc_abort(void) { if (g_err) fprintf(stderr, "gbacc: %s\n", g_err); exit(1); }
+#endif
 
 static void write_module(Buf* out) {
     /* assign function indices: imports first (used, undefined), then definitions */
@@ -1052,7 +1061,9 @@ int gbacc_compile(const gbacc_source* srcs, int nsrcs, const char* sym_addrs, ui
     memset(idtab, 0, sizeof idtab); g_ndefs = 0; g_nfuncsyms = 0; g_nftypes = 0; g_label_epoch = 0;
     if (nsrcs <= 0) return 1;
     g_jb_active = 1;
+#ifndef GBACC_NO_SJLJ
     if (setjmp(g_jb)) { g_jb_active = 0; return 1; }
+#endif
     src_open(); add_builtin_types(); parse_addrs(sym_addrs);
     parse_toplevel();
     Buf o = {0}; write_module(&o);

@@ -1,0 +1,31 @@
+# Manifest of the rune the converter produces (the converter fills in the @fields@).
+[rom]
+id = "@ID@"
+name = "@NAME@"
+version = "0.1.0"
+abi = "0.1"
+
+[requirements]
+memory_max_mb = 32
+graphics = "fb2d"
+inputs = ["gamepad"]
+tick_hz = 60
+
+[display]
+logical_size = [240, 160]
+scaling = "integer"
+
+[features]
+rollback = true
+max_players = 1
+jit = true
+
+# The cartridge's recompiled code is a wasm module linked at startup (SPEC 21). It is required:
+# there is no interpreter-only mode that matches the recompiled timing.
+[jit]
+required = true
+max_module_kb = @MAX_MODULE_KB@
+max_modules = @MAX_MODULES@
+max_code_mb = @MAX_CODE_MB@
+max_kb_per_call = @MAX_KB_PER_CALL@
+max_slots = @MAX_SLOTS@

@@ -735,18 +735,34 @@ bool validate_cross_section(const Config& cfg) {
 
 }  // namespace
 
+// Parse a TOML file with or without toml++ exceptions (the Valhalla converter builds for wasm
+// without C++ exceptions).
+static bool parse_toml_file(const std::string& path, const char* what, toml::table& tbl) {
+#if TOML_EXCEPTIONS
+    try {
+        tbl = toml::parse_file(path);
+    } catch (const toml::parse_error& e) {
+        std::fprintf(stderr, "%sparse error in %s%s: %s\n", kAbortHeader, what, path.c_str(), e.what());
+        return false;
+    }
+#else
+    toml::parse_result r = toml::parse_file(path);
+    if (!r) {
+        std::fprintf(stderr, "%sparse error in %s%s: %s\n", kAbortHeader, what, path.c_str(),
+                     std::string(r.error().description()).c_str());
+        return false;
+    }
+    tbl = std::move(r).table();
+#endif
+    return true;
+}
+
 bool load_config(const std::string& path, Config& out) {
     out = Config{};
     out.source_path = path;
 
     toml::table tbl;
-    try {
-        tbl = toml::parse_file(path);
-    } catch (const toml::parse_error& e) {
-        std::fprintf(stderr, "%sparse error in %s: %s\n",
-                     kAbortHeader, path.c_str(), e.what());
-        return false;
-    }
+    if (!parse_toml_file(path, "", tbl)) return false;
 
     // [program]
     auto prog_node = tbl["program"];
@@ -844,13 +860,7 @@ bool load_config(const std::string& path, Config& out) {
 
 bool load_config_overlay(const std::string& path, Config& base) {
     toml::table tbl;
-    try {
-        tbl = toml::parse_file(path);
-    } catch (const toml::parse_error& e) {
-        std::fprintf(stderr, "%sparse error in overlay %s: %s\n",
-                     kAbortHeader, path.c_str(), e.what());
-        return false;
-    }
+    if (!parse_toml_file(path, "overlay ", tbl)) return false;
 
     // An overlay describes bytes, never the program. Allowing [program] here
     // would let a generated file silently redefine the load address, entry
