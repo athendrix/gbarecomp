@@ -90,11 +90,16 @@ below) into their call sites; the converter turns that on (`gbacc_inline`; CLI `
 70 % more code on a retail-size game for a few percent to ~10 % lower ms/tick. Trampoline tail
 style (`--tail trampoline`) is emitted by the emitter but has no runtime driver yet and gbacc needs musttail.
 
-Retail-size notes (measured on a 16 MiB Thumb cartridge, 56 k functions found, 64 k link slots):
-generated wasm is about 2 KB per function (about 120 bytes per Thumb instruction), 116 MB in 251 windows; converting takes
-about 2 min and 1.5 GB in the converter; the first load compiles ~28 s of Cranelift (cache hits afterwards); a restore relinks
-all 251 windows (about 21 ms). Valhalla ceilings in play: 65536 slots, 256 MB of wasm, 256 exports per `vh_code_load`,
-50 ms compile budget per call. Build switches: `VH_TRACE=1` (ring of recent function entries on a fatal dispatch miss,
+Retail-size notes (measured on a 16 MiB Thumb cartridge): with gbacc inlining, generated wasm is about 3 KB per function
+(197 MB for 56 k functions; 303 MB in 392 windows for 88 k functions once mid-function return/switch targets seen as
+self-heal dispatch misses are added as `[[extra_func]]` seeds, which also removes most interpreter time: interpreted
+instructions fell from ~10 % to ~4 % of the run, all of it in the intro/title). Cold Cranelift compile of the first load is
+about a minute (cache hits afterwards: ~0.5 s); a restore relinks every window from the host cache, but the per-call byte
+budget (`max_kb_per_call`, at most 16 MB, cache hits counted) spreads that over ~20-30 ticks during which `valhalla_update`
+skips the tick, so `valhalla check` (rollback determinism) cannot pass on a cartridge this large until Valhalla stops
+charging cache hits against that budget. Valhalla's epoch interruption (checks at every function entry and loop header) costs
+about 10 % on the small test ROM and about 20 % on the retail-size game (2.6 -> 2.1 ms/tick in the overworld).
+Build switches: `VH_TRACE=1` (ring of recent function entries on a fatal dispatch miss,
 self-heal per-PC diagnostics), `VH_FORCE_INTERP=1` (interpreter-only reference), `VH_WINDOW=N` (smaller windows to exercise
 cross-window calls). The host logs static vs interpreted instruction counts every 600 frames.
 
