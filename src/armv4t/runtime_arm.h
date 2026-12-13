@@ -222,6 +222,11 @@ void runtime_dispatch_miss(uint32_t target_pc);
 // first thing by the callee; nothing may run between. Thread-local so a
 // second thread entering the runtime (TCP server, worker) can never observe
 // or clobber the guest thread's hand-off.
+// Variables generated code addresses directly (platform/valhalla/gba_abi.def VAR). The Valhalla build defines this to a
+// section attribute that pins them to a fixed linear-memory region; everywhere else it is empty.
+#ifndef GBARECOMP_ABI_VAR
+#  define GBARECOMP_ABI_VAR
+#endif
 #if defined(__cplusplus)
 #  define GBARECOMP_TAIL_ARG_TLS thread_local
 #else

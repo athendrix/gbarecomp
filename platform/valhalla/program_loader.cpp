@@ -19,6 +19,7 @@
 #include "runtime_arm.h"
 #include "symbol_lookup.h"
 #include "valhalla.h"
+#include "vh_abi_layout.h"
 #include "vh_fast_mem.h"
 
 // The shared runtime carries no cartridge: these satisfy the references of runtime_arm.cpp.
@@ -50,10 +51,9 @@ struct Program {
 
 // JIT bookkeeping lives in declared scratch memory (SPEC 21.4): snapshots store it as zeros and
 // restores never write it, so it neither enters state hashes nor is rolled back with them.
-constexpr uint32_t kMaxFunctions = 65536, kMaxChunks = kMaxFunctions / 256;
+constexpr uint32_t kMaxFunctions = VH_MAX_SLOTS, kMaxChunks = kMaxFunctions / 256;
 struct Book {
     uint32_t slot[kMaxFunctions];   // per function: table slot of its export (read by the generated stubs: keep first)
-    uint32_t prev[kMaxFunctions];   // slots before a relink (no heap use: the heap is game state)
     int64_t generation;
     int32_t handle[kMaxChunks];
     uint8_t hashes[kMaxChunks][32];
@@ -61,10 +61,14 @@ struct Book {
     uint32_t linked;                // windows linked in this generation
 };
 }  // namespace
-// Address baked into generated code (gba_abi.def VAR g_vh_book); also the loader's own bookkeeping.
-extern "C" { Book g_vh_book; }
+// slots before a relink (no heap use: the heap is game state); scratch too
+static uint32_t g_prev_slots[kMaxFunctions];
+static_assert(sizeof(Book) <= VH_BOOK_SIZE, "Book does not fit its fixed region (vh_abi_layout.h)");
+// Address baked into generated code (gba_abi.def VAR g_vh_book); also the loader's own bookkeeping. It lives at the
+// fixed address VH_BOOK_ADDR, outside the linker's data layout, so rebuilding the runtime never moves it.
+#define g_vh_book (*reinterpret_cast<uint32_t(*)[VH_MAX_SLOTS]>(VH_BOOK_ADDR))
 namespace {
-Book& book = g_vh_book;
+Book& book = *reinterpret_cast<Book*>(VH_BOOK_ADDR);
 
 [[noreturn]] void die(const char* msg) { vh_log(msg); abort(); }
 void die_fmt(const char* fmt, int a) { char line[160]; snprintf(line, sizeof line, fmt, a); vh_log(line); abort(); }
@@ -197,7 +201,7 @@ void vh_program_load(void) {
     if (abi.p) check_abi(abi); else die("program.bin has no ABI section (not produced by the converter)");
     for (uint32_t n = names.u32(); n; --n) { Name nm; nm.addr = names.u32(); nm.text = names.str(); g.names.push_back(std::move(nm)); }
     if (g.names.size() > kMaxFunctions) die("too many functions for this runtime");
-    vh_scratch(&book, sizeof book);
+    vh_scratch(&book, sizeof book); vh_scratch(g_prev_slots, sizeof g_prev_slots);
     for (uint32_t n = dispatch.u32(); n; --n) {
         DispatchEntry e{}; e.addr = dispatch.u32(); const uint32_t flags = dispatch.u32();
         e.thumb = flags & 0xFF; e.resume = (flags >> 8) & 0xFF; g.dispatch_fn.push_back(dispatch.u32()); g.dispatch.push_back(e);
@@ -264,14 +268,14 @@ bool vh_program_check(void) {
     if (gen != book.generation) {
         // The host dropped every generated module (snapshot restore). Relink the same windows: lowest
         // free slots first, so every function gets the slot it had; verify rather than assume.
-        memcpy(book.prev, book.slot, g.names.size() * sizeof(uint32_t));
+        memcpy(g_prev_slots, book.slot, g.names.size() * sizeof(uint32_t));
         book.generation = gen; book.linked = 0; g.selected = false;
     }
     if (g.selected) return true;
     const bool relink = book.have_hash[0] != 0;
     if (!link_pending(relink)) return false;       // compile budget spent: finish on a later tick
     if (g.dispatch_applied) {
-        if (memcmp(book.prev, book.slot, g.names.size() * sizeof(uint32_t)) != 0) { apply_slots(); vh_log("gbarecomp/valhalla: slots changed after relink; dispatch tables rewritten"); }
+        if (memcmp(g_prev_slots, book.slot, g.names.size() * sizeof(uint32_t)) != 0) { apply_slots(); vh_log("gbarecomp/valhalla: slots changed after relink; dispatch tables rewritten"); }
         g.selected = true;
     } else finish_link_impl();
     return true;

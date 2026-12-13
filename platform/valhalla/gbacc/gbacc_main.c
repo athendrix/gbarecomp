@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     const char *split = 0, *order = 0; unsigned per = 256, slot = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--inline")) gbacc_inline = 1;
+        else if (!strcmp(argv[i], "--no-inline")) gbacc_inline = 0;
         else if (!strcmp(argv[i], "--split") && i + 1 < argc) split = argv[++i];
         else if (!strcmp(argv[i], "--order") && i + 1 < argc) order = argv[++i];
         else if (!strcmp(argv[i], "--per") && i + 1 < argc) per = (unsigned)atoi(argv[++i]);

@@ -68,7 +68,7 @@ extern "C" const RuntimeNativeImageDependencies* runtime_native_image_dependenci
 extern "C" const DispatchEntry kBiosDispatchTable[];
 extern "C" const unsigned kBiosDispatchTableLen;
 
-extern "C" uint64_t g_runtime_compiled_guest_instructions = 0;
+extern "C" GBARECOMP_ABI_VAR uint64_t g_runtime_compiled_guest_instructions = 0;
 extern "C" void runtime_register_compiled_guest_instruction_accounting(
         bool bios, bool available) {
     if (bios) g_bios_instruction_accounting = available;
@@ -91,7 +91,7 @@ extern "C" int overlay_try_dispatch(uint32_t pc, int thumb);
 
 // ── CPU state ──────────────────────────────────────────────────────
 
-extern "C" ArmCpuState g_cpu = {};
+extern "C" GBARECOMP_ABI_VAR ArmCpuState g_cpu = {};
 extern "C" RuntimeThumbAluImmediateOverride
     g_runtime_thumb_alu_imm_override = nullptr;
 extern "C" RuntimeBusReadOverride g_runtime_bus_read_override = nullptr;
@@ -105,7 +105,7 @@ extern "C" unsigned g_runtime_observed_pc_count = 0;
 extern "C" RuntimeForceInterpHook g_runtime_force_interp_hook = nullptr;
 // Block CPU timing: nonzero asks block-timed generated code for an instruction
 // boundary (see runtime_arm.h). Production sets it in runtime_bus_bridge.cpp.
-extern "C" uint32_t g_runtime_slow_path = 0;
+extern "C" GBARECOMP_ABI_VAR uint32_t g_runtime_slow_path = 0;
 // 0 while the firmware boot intro runs; set at the first cartridge dispatch.
 extern "C" uint32_t g_bios_cart_started = 1;
 extern "C" int g_runtime_force_interp_step_active = 0;
@@ -172,7 +172,7 @@ const char* trace_kind_name(uint32_t kind) {
 
 }  // namespace
 
-extern "C" unsigned g_runtime_trace_enabled =
+extern "C" GBARECOMP_ABI_VAR unsigned g_runtime_trace_enabled =
     GBARECOMP_DEBUG_RINGS ? 1u : 0u;
 
 extern "C" void runtime_trace_event(uint32_t kind, uint32_t pc,
@@ -417,13 +417,13 @@ extern "C" uint32_t runtime_trace_copy_recent(RuntimeTraceEntry* out,
 // so the codegen test harness — which links the armv4t lib but not the runtime
 // — gets the symbols without a stub. See runtime_arm.h for the contract.
 
-extern "C" unsigned g_runtime_insn_trace = 0;
+extern "C" GBARECOMP_ABI_VAR unsigned g_runtime_insn_trace = 0;
 
 // General function-entry hook (see runtime_arm.h). nullptr = disabled; a host
 // debug probe assigns its own handler. Called from the generated function
 // prologue with the guest entry PC while R0..R3 still hold the AAPCS args.
-extern "C" void (*g_runtime_fn_entry_hook)(uint32_t) = nullptr;
-extern "C" uint32_t g_runtime_resume_pc = 0u;
+extern "C" GBARECOMP_ABI_VAR void (*g_runtime_fn_entry_hook)(uint32_t) = nullptr;
+extern "C" GBARECOMP_ABI_VAR uint32_t g_runtime_resume_pc = 0u;
 
 // BIOS-HLE hook (see runtime_arm.h). nullptr = disabled = pure LLE (the
 // recompiled BIOS handles every SWI; byte-identical to the un-hooked build).
@@ -1037,8 +1037,8 @@ constexpr uint32_t kBiosRegionEnd = 0x00004000u;
 }  // namespace
 
 extern "C" {
-GBARECOMP_TAIL_ARG_TLS uint32_t g_runtime_tail_arg = 0u;
-GBARECOMP_TAIL_ARG_TLS uint32_t g_runtime_native_ram_base = 0u;
+GBARECOMP_ABI_VAR GBARECOMP_TAIL_ARG_TLS uint32_t g_runtime_tail_arg = 0u;
+GBARECOMP_ABI_VAR GBARECOMP_TAIL_ARG_TLS uint32_t g_runtime_native_ram_base = 0u;
 }
 
 namespace {

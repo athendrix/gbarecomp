@@ -1,0 +1,15 @@
+g_cpu 0x110018
+g_runtime_waits 0x1100f4
+g_runtime_compiled_guest_instructions 0x110010
+g_runtime_slow_path 0x1100cc
+g_runtime_resume_pc 0x1100dc
+g_runtime_tail_arg 0x1100e0
+g_runtime_native_ram_base 0x1100e4
+g_runtime_fn_entry_hook 0x1100d8
+g_runtime_trace_enabled 0x1100d0
+g_runtime_insn_trace 0x1100d4
+g_force_interp 0x11013c
+g_runtime_shadow_tick 0x1100f0
+g_vh_book 0x1000
+g_vh_fast 0x110140
+g_idle_disturb_epoch 0x1100e8

@@ -48,8 +48,9 @@ Pipeline inside the converter: emitter (`--lang c --tail musttail --program-blob
 shards, runtime data symbols at the fixed addresses in `abi_addrs.txt`) -> `game/code.wasm`.
 
 Produced rune: `main.wasm` (the shared precompiled runtime, built once with `build.sh --jit`),
-`game/code.wasm` (generated code), `game/program.bin`, `game/game.gba`, `manifest.toml` (`[features] jit`,
-`[jit] required`, quotas scaled from the function count).
+`game/code_NNN.wasm` (generated code, one module per window of 256 functions), `game/program.bin`, `game/game.gba`,
+`manifest.toml` (`[features] jit`, `[jit] required`, quotas scaled from the function count and clamped to the SPEC 21.6
+ceilings: 262144 slots, 16384 modules, 512 MB of wasm, 4096 KB per module, 16384 KB per `vh_code_load` call).
 
 Link design (SPEC 21): the functions (program.bin name order) are cut into windows of 256. Each window is its own
 module `game/code_NNN.wasm` that exports exactly its functions and imports only `env.memory`, `env.table` and
@@ -59,15 +60,34 @@ loader keeps at `g_vh_book.slot[function index]`; static prelude helpers are cop
 (`g_cpu`, ...) are baked as fixed addresses and checked at startup against the runtime's exported globals (section 10
 of `program.bin`), so a converter and a runtime from different builds refuse to start.
 
-The runtime maps one window at a time into a single buffer (`vh_asset_map_n`) and calls `vh_code_load` per window. When
-the host's per-call compile budget (50 ms; 1 s in init) is spent (`BUSY`) linking continues on later ticks and
-`valhalla_update` skips the tick until every window is in; the dispatch tables and the native RAM image are bound only
-then. After a snapshot restore (generation change) the windows are relinked from the host's cache by hash. All link
-bookkeeping lives in scratch memory.
+The runtime maps one window at a time into a single buffer (`vh_asset_map_n`) and calls `vh_code_load` per window. Compiling
+is deterministic and blocks the calling tick (SPEC 21.4); the only `BUSY` is the byte budget `jit.max_kb_per_call`, after which
+linking continues on later ticks and `valhalla_update` skips the tick until every window is in; the dispatch tables and the
+native RAM image are bound only then. Compiled windows are cached on disk across runs (`$VALHALLA_HOME/jitcache`,
+`VH_NO_JIT_CACHE=1` disables). After a snapshot restore (generation change) the windows are relinked from the host's cache by
+hash. All link bookkeeping lives in scratch memory.
+
+### Stable ABI region (`vh_abi_layout.h`, `gba_abi.def`)
+
+Generated code bakes in the addresses of the runtime variables it touches (`VAR` entries of `gba_abi.def`). They no longer
+depend on how the rest of the runtime is laid out, so rebuilding the runtime (any source change, flags, a new wasi-sdk) does
+not invalidate generated code or force a regeneration:
+
+- the link book (`g_vh_book`, one table slot per function, up to `VH_MAX_SLOTS` = 262144) is a fixed region at `VH_BOOK_ADDR`
+  that the linker never touches (`--global-base` starts above it);
+- every other ABI variable is defined with `GBARECOMP_ABI_VAR` (a `.rodata.vh_abi` section attribute in `--jit` builds, empty
+  elsewhere). `vh_abi.cpp` is the first object on the link line and `-Wl,--no-merge-data-segments -Wl,--global-base=VH_ABI_BASE`
+  make that segment the first data segment, so the variables sit at fixed offsets from `VH_ABI_BASE`;
+- `build.sh --jit` compares the resulting `abi_addrs.txt` with the checked-in `abi_addrs.expected` and fails on any difference
+  (`VH_ABI_UPDATE=1` rewrites it when a `VAR` is added on purpose; cartridges must then be regenerated). Startup still checks
+  the addresses baked into `program.bin` against the runtime, so a mismatch refuses to start instead of misbehaving.
+
+`build.sh` now also rebuilds every object when the compile flags change (it used to need a clean build).
 
 `gbacc` limits: C99 subset only (no floats, strings, local arrays/structs, address-of-local, enum, initialised globals,
-goto into nested blocks); almost no optimisation. `gbacc --inline` (off by default) inlines small static callees into
-their call sites; on a retail-size game it made the code 30 % larger and was not faster (see below). Trampoline tail
+goto into nested blocks); almost no optimisation. gbacc inlines small static callees (the prelude helpers
+below) into their call sites; the converter turns that on (`gbacc_inline`; CLI `--inline` / `--no-inline`): speed first, roughly
+70 % more code on a retail-size game for a few percent to ~10 % lower ms/tick. Trampoline tail
 style (`--tail trampoline`) is emitted by the emitter but has no runtime driver yet and gbacc needs musttail.
 
 Retail-size notes (measured on a 16 MiB Thumb cartridge, 56 k functions found, 64 k link slots):
@@ -80,3 +100,15 @@ cross-window calls). The host logs static vs interpreted instruction counts ever
 
 Build/verify: `tests/valhalla/convert.sh WORKDIR [POC.hall]` (needs `TOMLPP`), gbacc self-test:
 `tests/valhalla/gbacc/run.sh`.
+
+## Generated-code prelude (`gba_c_abi_types.h`, `gba_c_abi_inline.h`)
+
+The emitter (`--lang c`) calls static-inline helpers defined in the prelude instead of runtime functions, so nothing crosses
+the module boundary on the hot paths: `gba_rd8/16/32`, `gba_wr8/16/32` (IWRAM, EWRAM and plain cartridge ROM are accessed
+directly in linear memory, everything else goes through `bus_*`), `gba_mem_cycles`, `gba_cond`, the flag setters `gba_nz`,
+`gba_nzc_logic`, `gba_nzcv_add/sub/adc/sbc`, `cpsr_n/z/c/v`, `runtime_prefetch_adjust` and the RAM-code guards
+`gba_ram_match(_m)`. `g_vh_fast` (`vh_fast_mem.h`, an ABI variable) is published by the runtime each tick with the guest-visible
+IWRAM/EWRAM/ROM bases; `g_vh_fast.ok` is 0 whenever bus hooks are installed, which sends every access through the bus.
+Emitter switches: `--c-exact` keeps every per-instruction guard of the exact emission (block-boundary checks on non-leader
+instructions); `--c-keep-trace` keeps the memory-write trace calls. The default drops both because the Valhalla host has no
+per-instruction observers.

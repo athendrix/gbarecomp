@@ -151,7 +151,7 @@ extern "C" unsigned long long g_runtime_cycles = 0;
 // polling), or a device-event materialization (tick_devices). The per-site
 // prover (runtime_idle_backedge) requires it unchanged across the two proof
 // iterations. See runtime_arm.h.
-extern "C" unsigned long long g_idle_disturb_epoch = 0;
+extern "C" GBARECOMP_ABI_VAR unsigned long long g_idle_disturb_epoch = 0;
 extern "C" unsigned long long g_runtime_state_epoch = 0;
 // Diagnostics for the exit banner: cycles/iterations the prover fast-forwarded.
 static unsigned long long g_idle_skipped_cycles = 0;
@@ -169,7 +169,7 @@ static unsigned long long g_vcount_spin_progress = 0;
 // catch-up/rescheduling obey the same contract below; otherwise merely reaching
 // a trapped MMIO access could mutate devices before the transaction rejects it.
 // Default 0 → normal play / the gcc path are untouched.
-extern "C" unsigned          g_runtime_shadow_tick   = 0;
+extern "C" GBARECOMP_ABI_VAR unsigned g_runtime_shadow_tick = 0;
 extern "C" unsigned long long g_runtime_shadow_cycles = 0;
 
 // Opcode-fetch wait-state table read by generated code (runtime_arm.h): the
@@ -181,7 +181,7 @@ static RuntimeWaitTable power_on_waits() {
     return t;
 }
 // Declared extern "C" in runtime_arm.h.
-RuntimeWaitTable g_runtime_waits = power_on_waits();
+GBARECOMP_ABI_VAR RuntimeWaitTable g_runtime_waits = power_on_waits();
 
 namespace gbarecomp {
 

@@ -736,7 +736,7 @@ static void gen_cond(Node* e) { /* leaves i32 truth value */
     if (is64(e->ty)) { i64c(0); op(0x52); }
 }
 static void call_ref(Sym* s) { op(0x10); /* placeholder */ }
-int gbacc_inline = 0;   /* experimental: inline small static callees (see try_inline); off by default */
+int gbacc_inline = 0;   /* inline small static callees (see try_inline); gbacc CLI: --inline / --no-inline; the converter turns it on */
 static int g_no_inline;
 static void emit_call_index(Sym* s) { int id = func_id(s); bwrite(P, &(size_t){B->n}, sizeof(size_t)); uleb5(B, (uint32_t)id); s->used = 1; }
 

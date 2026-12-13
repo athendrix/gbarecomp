@@ -164,6 +164,7 @@ int main() {
     const uint32_t book_addr = addr_of(addrs, "g_vh_book");
     if (!book_addr) { std::fprintf(stderr, "abi_addrs.txt has no g_vh_book\n"); return 1; }
     constexpr unsigned kWindow = 256;
+    gbacc_inline = 1;   // speed first: inline small static callees (prelude helpers) at their call sites; ~+70 % code, still inside the limits below
     gbacc_module* mods = nullptr; unsigned nmods = 0; char err[512];
     if (gbacc_compile_split(srcs.data(), static_cast<int>(srcs.size()), addrs.c_str(), name_ptrs.data(), static_cast<unsigned>(name_ptrs.size()),
                             kWindow, book_addr, &mods, &nmods, err, sizeof err) != 0) { std::fprintf(stderr, "gbacc: %s\n", err); return 1; }
@@ -183,10 +184,10 @@ int main() {
     // Heap holds the program tables (names, dispatch, RAM templates) plus the machine: scale with the table size.
     manifest = substitute(manifest, "@MEMORY_MB@", std::to_string(std::min<size_t>(1024, 32 + (blob.size() * 6) / (1024 * 1024))));
     manifest = substitute(manifest, "@MAX_MODULE_KB@", std::to_string(std::min(4096u, module_kb + 16)));
-    manifest = substitute(manifest, "@MAX_MODULES@", std::to_string(std::min(8192u, nmods + 16)));
-    manifest = substitute(manifest, "@MAX_CODE_MB@", std::to_string(std::min(256u, total_kb / 1024 + 4)));
+    manifest = substitute(manifest, "@MAX_MODULES@", std::to_string(std::min(16384u, nmods + 16)));
+    manifest = substitute(manifest, "@MAX_CODE_MB@", std::to_string(std::min(512u, total_kb / 1024 + 4)));
     manifest = substitute(manifest, "@MAX_KB_PER_CALL@", std::to_string(std::min(16384u, module_kb * 4 + 64)));
-    manifest = substitute(manifest, "@MAX_SLOTS@", std::to_string(std::min(65536u, (static_cast<unsigned>(names.size()) + 255) / 256 * 256 + 256)));
+    manifest = substitute(manifest, "@MAX_SLOTS@", std::to_string(std::min(262144u, (static_cast<unsigned>(names.size()) + 255) / 256 * 256 + 256)));
     bool ok = write_file("/out/manifest.toml", manifest.data(), manifest.size()) &&
               write_file("/out/main.wasm", runtime.data(), runtime.size()) &&
               write_file("/out/game/game.gba", rom.data(), rom.size()) &&

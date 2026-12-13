@@ -26,7 +26,7 @@
 #endif
 
 void vh_host_program_selected();
-extern "C" { VhFastMem g_vh_fast; }
+extern "C" { GBARECOMP_ABI_VAR VhFastMem g_vh_fast; }
 namespace {
 constexpr int W = 240, H = 160, OUT_RATE = 48000, OUT_PER_TICK = OUT_RATE / 60;
 

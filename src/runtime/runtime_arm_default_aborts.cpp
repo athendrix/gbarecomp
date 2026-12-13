@@ -1077,7 +1077,7 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
 // and is NOT compared. Acceptable for v1 (BIOS is gate-validated flawless) and it
 // keeps device/IRQ timing byte-identical across backends. Closing it (force-interp
 // the dispatch inside runtime_irq) is a v2 item.
-extern "C" int g_force_interp = 0;
+extern "C" GBARECOMP_ABI_VAR int g_force_interp = 0;
 
 // The recomp routes EVERY guest data access through these bridge accessors
 // (runtime_bus_bridge.cpp), which do runtime_mmio_catch_up() on IO addresses —
